@@ -6,6 +6,9 @@
 # Xcode build phase (PLATFORM_NAME).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/tool/native_sdk_guard.sh"
+case "${1:-${PLATFORM_NAME:-macosx}}" in macos|macosx) sdk_platform=macos ;; ios|iphoneos|iphonesimulator) sdk_platform=ios ;; tvos|appletvos|appletvsimulator) sdk_platform=tvos ;; *) exit 2 ;; esac
+opx_sdk_only "$root/$sdk_platform/Frameworks/.fingerprint"
 # One run at a time: the xcframeworks are rebuilt in place.
 # Parallel callers (test processes running pod install or Gradle side by
 # side) wait here; the next one then finds the build up to date. A lock left

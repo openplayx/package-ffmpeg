@@ -25,6 +25,8 @@ work="$root/third_party/ffmpeg"
 src="$work/src/ffmpeg-$FFMPEG_VERSION"
 prefix="$work/$target"
 tarball="$work/src/ffmpeg-$FFMPEG_VERSION.tar.xz"
+source "$root/tool/native_sdk_guard.sh"
+opx_sdk_only "$prefix/BUILDINFO" "$prefix/BUILD_FINGERPRINT" "$prefix/lib"
 mkdir -p "$work/src"
 fingerprint="$(bash "$root/tool/build_fingerprint.sh" "$target")"
 if [ -f "$prefix/lib/libavformat.a" ] || [ -d "$prefix/bin" ]; then
