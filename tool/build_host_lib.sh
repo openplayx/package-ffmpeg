@@ -11,7 +11,15 @@ case "$(uname -s)-$(uname -m)" in
   *) echo "unsupported host" >&2; exit 1 ;;
 esac
 prefix="$root/third_party/ffmpeg/$target"
-bash "$root/tool/build_ffmpeg.sh" "$target"
+# Apple/Linux installs shared FFmpeg; the desktop builder's legacy early
+# check only recognizes a static archive or a Windows bin directory. Match
+# the fingerprint and the actual host library before invoking it again.
+fingerprint="$(bash "$root/tool/build_fingerprint.sh" "$target")"
+if [ "${OPX_FFMPEG_FORCE_REBUILD:-0}" = 1 ] || \
+    [ "$(cat "$prefix/BUILD_FINGERPRINT" 2>/dev/null || true)" != "$fingerprint" ] || \
+    { [ ! -f "$prefix/lib/libavformat.dylib" ] && [ ! -f "$prefix/lib/libavformat.so" ] && [ ! -f "$prefix/lib/libavformat.a" ]; }; then
+  bash "$root/tool/build_ffmpeg.sh" "$target"
+fi
 mkdir -p "$root/build/host"
 libs="-L$prefix/lib -lavformat -lavcodec -lswscale -lswresample -lavutil -laom -lx264 -lx265 -lvpx -lmp3lame -lopus -lxml2 -lz"
 if [ "$(uname -s)" = Darwin ]; then
