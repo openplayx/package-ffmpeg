@@ -821,8 +821,8 @@ static int run_snapshot(worker *w) {
   char codec_name[16] = "mjpeg";
   if (!json_str(w->plan, "image_codec", codec_name, sizeof codec_name))
     snprintf(codec_name, sizeof codec_name, "mjpeg");
-  if (strcmp(codec_name, "mjpeg") && strcmp(codec_name, "png") &&
-      strcmp(codec_name, "libwebp"))
+  if (strcmp(codec_name, "mjpeg") != 0 && strcmp(codec_name, "png") != 0 &&
+      strcmp(codec_name, "libwebp") != 0)
     return AVERROR(EINVAL);
   if (vindex < 0)
     vindex = av_find_best_stream(w->in, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
@@ -1674,7 +1674,7 @@ static int run_mux(worker *w, int transcode) {
     } else if (types[i] == AVMEDIA_TYPE_SUBTITLE) {
       char codec[32] = {0};
       json_str(w->plan, "subtitle_codec", codec, sizeof codec);
-      if (strcmp(codec, "subrip")) { err = AVERROR(EINVAL); goto done; }
+      if (strcmp(codec, "subrip") != 0) { err = AVERROR(EINVAL); goto done; }
       err = setup_subtitle_encoder(t, ist, ost);
       if (err < 0) goto done;
     } else {
