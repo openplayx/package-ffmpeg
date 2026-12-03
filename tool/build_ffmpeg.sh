@@ -28,8 +28,21 @@ tarball="$work/src/ffmpeg-$FFMPEG_VERSION.tar.xz"
 source "$root/tool/native_sdk_guard.sh"
 opx_sdk_only "$prefix/BUILDINFO" "$prefix/BUILD_FINGERPRINT" "$prefix/lib"
 mkdir -p "$work/src"
+# Plugin hooks and explicit SDK builds can reach this target concurrently.
+# Serialize before checking/removing build directories or installed prefixes.
+lock="$work/.lock-target-$target"
+until mkdir "$lock" 2>/dev/null; do
+  holder="$(cat "$lock/pid" 2>/dev/null || true)"
+  if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+    rm -rf "$lock"
+    continue
+  fi
+  sleep 2
+done
+echo $$ > "$lock/pid"
+trap 'rm -rf "$lock"' EXIT
 fingerprint="$(bash "$root/tool/build_fingerprint.sh" "$target")"
-if [ -f "$prefix/lib/libavformat.a" ] || [ -d "$prefix/bin" ]; then
+if [ -f "$prefix/lib/libavformat.a" ] || [ -f "$prefix/lib/libavformat.dylib" ] || [ -f "$prefix/lib/libavformat.so" ] || [ -d "$prefix/bin" ]; then
   if [ -f "$prefix/BUILD_FINGERPRINT" ] && [ "$(cat "$prefix/BUILD_FINGERPRINT")" = "$fingerprint" ] && [ "${OPX_FFMPEG_FORCE_REBUILD:-0}" != 1 ]; then
     echo "FFmpeg $target is current"
     exit 0
@@ -55,6 +68,7 @@ fi
 if [ ! -d "$src" ]; then
   tar -xJf "$tarball" -C "$work/src"
 fi
+python3 "$root/tool/patch_extra_formats.py" "$src"
 # The libgme and libopenmpt checks hard-code -lstdc++, which Apple SDKs and
 # the Android NDK do not have. Every target already links its own C++
 # runtime through --extra-libs (x265): drop the hard-coded one. Rewritten
@@ -71,8 +85,8 @@ fi
 # bitstream filter, protocol and filter; processing adds the encoders and
 # muxers its presets use. x264/x265 make this a GPL build. AV1 is decoded by
 # dav1d; libaom stays for encoding only.
-encoders=png,mjpeg,aac,pcm_s16le,mpeg4,libx264,libx265,libaom_av1,libvpx_vp8,libvpx_vp9,libmp3lame,libopus
-muxers=mp4,ipod,matroska,webm,wav,mp3,flac,ogg,opus,ivf,dash
+encoders=png,mjpeg,aac,pcm_s16le,mpeg4,libx264,libx265,libaom_av1,libvpx_vp8,libvpx_vp9,libmp3lame,libopus,subrip,ass,ssa,webvtt,mov_text,libwebp,libwebp_anim
+muxers=mp4,ipod,matroska,webm,wav,mp3,flac,ogg,opus,ivf,dash,srt,ass,webvtt,sup,mpeg2vob,webp,chromaprint
 
 common=(
   --prefix="$prefix"
@@ -83,7 +97,8 @@ common=(
   --enable-avfilter
   --enable-gpl --enable-libaom --enable-libdav1d --enable-libx264 --enable-libx265
   --enable-libvpx --enable-libmp3lame --enable-libopus --enable-libxml2
-  --enable-libopenmpt --enable-libgme
+  --enable-libopenmpt --enable-libgme --enable-libmikmod
+  --enable-libzimg --enable-libwebp --enable-chromaprint
   --pkg-config-flags=--static
   --enable-network
   --disable-decoder=libaom_av1
@@ -221,6 +236,8 @@ cp "$deps"/lib/*.a "$prefix/lib/"
   echo "sha256=$FFMPEG_SHA256"
   echo "target=$target"
   echo "configure=${common[*]} ${extra[*]}"
+  echo "codec_dependencies:"
+  cat "$root/tool/codec-deps.tsv"
 } > "$prefix/BUILDINFO"
 if [[ "$target" = linux-* ]]; then
   # Real files named by soname (not symlinks), bundled into the app's lib/

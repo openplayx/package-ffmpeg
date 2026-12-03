@@ -6,6 +6,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:archive/archive.dart';
 
 import 'models.dart';
 import 'native.dart';
@@ -230,7 +231,17 @@ class MediaJob {
           );
           if (!state.terminal) _emit(p);
           if (state.terminal) {
-            _last = p;
+            if (state == MediaJobState.succeeded) {
+              _emit(
+                MediaJobProgress(
+                  MediaJobState.finalizing,
+                  processed: p.processed,
+                  total: p.total,
+                ),
+              );
+            } else {
+              _last = p;
+            }
             break;
           }
         }
@@ -251,6 +262,45 @@ class MediaJob {
       if (valid != null) {
         _deletePart();
         return _finish(MediaJobResult(MediaJobState.failed, error: valid));
+      }
+      if (_cancelRequested) {
+        _deletePart();
+        return _finish(
+          const MediaJobResult(
+            MediaJobState.cancelled,
+            error: MediaErrorCode.cancelled,
+          ),
+        );
+      }
+      if (plan.values['subtitle_vobsub'] == 1) {
+        final index = File('$_part.idx');
+        if (!await index.exists()) {
+          throw const FormatException('Missing VobSub index');
+        }
+        if (await File(_part).length() > 64 * 1024 * 1024 ||
+            await index.length() > 1024 * 1024) {
+          throw const FormatException('VobSub bundle is too large');
+        }
+        final sub = await File(_part).readAsBytes();
+        final idx = await index.readAsBytes();
+        final zip = await Isolate.run(
+          () => ZipEncoder().encode(
+            Archive()
+              ..addFile(ArchiveFile.bytes('subtitles.sub', sub))
+              ..addFile(ArchiveFile.bytes('subtitles.idx', idx)),
+          ),
+        );
+        await File(_part).writeAsBytes(zip, flush: true);
+        await index.delete();
+      }
+      if (_cancelRequested) {
+        _deletePart();
+        return _finish(
+          const MediaJobResult(
+            MediaJobState.cancelled,
+            error: MediaErrorCode.cancelled,
+          ),
+        );
       }
       final file = await File(_part).rename(output);
       _finish(
@@ -286,6 +336,8 @@ class MediaJob {
     try {
       final f = File(_part);
       if (f.existsSync()) f.deleteSync();
+      final index = File('$_part.idx');
+      if (index.existsSync()) index.deleteSync();
     } catch (_) {}
   }
 

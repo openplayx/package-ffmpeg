@@ -24,10 +24,15 @@
 #include <string.h>
 
 #include <libavcodec/avcodec.h>
+#include <libavcodec/bsf.h>
+#include <libavfilter/avfilter.h>
+#include <libavfilter/buffersink.h>
+#include <libavfilter/buffersrc.h>
 #include <libavformat/avformat.h>
 #include <libavutil/audio_fifo.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/display.h>
+#include <libavutil/dovi_meta.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 #include <libavutil/time.h>
@@ -440,9 +445,12 @@ char *opx_media_capabilities(void) {
   static const char *encoders[] = {"h264_videotoolbox", "h264_mediacodec",
                                    "mpeg4", "aac", "pcm_s16le", "png",
                                    "mjpeg", "libx264", "libx265", "libaom-av1",
-                                   "libvpx", "libvpx-vp9", "libmp3lame", "libopus"};
+                                   "libvpx", "libvpx-vp9", "libmp3lame", "libopus",
+                                   "subrip", "ass", "ssa", "webvtt", "mov_text",
+                                   "libwebp", "libwebp_anim"};
   static const char *muxers[] = {"mp4", "ipod", "matroska", "wav", "mp3",
-                                 "flac", "webm", "ogg", "opus", "ivf", "dash"};
+                                 "flac", "webm", "ogg", "opus", "ivf", "dash",
+                                 "srt", "ass", "webvtt", "sup", "vob", "webp", "chromaprint"};
   sbuf b = {0};
   sb_printf(&b, "{\"abi\":%d,\"ffmpeg\":", OPX_MEDIA_ABI);
   sb_json(&b, av_version_info());
@@ -472,6 +480,20 @@ char *opx_media_capabilities(void) {
     sb_json(&b, c->name);
     first = 0;
   }
+  sb_printf(&b, "],\"filters\":[");
+  const AVFilter *filter;
+  it = NULL; first = 1;
+  while ((filter = av_filter_iterate(&it))) {
+    if (!first) sb_put(&b, ",", 1);
+    sb_json(&b, filter->name); first = 0;
+  }
+  sb_printf(&b, "],\"bitstream_filters\":[");
+  const AVBitStreamFilter *bsf;
+  it = NULL; first = 1;
+  while ((bsf = av_bsf_iterate(&it))) {
+    if (!first) sb_put(&b, ",", 1);
+    sb_json(&b, bsf->name); first = 0;
+  }
   sb_put(&b, "]}", 2);
   return sb_take(&b);
 }
@@ -481,6 +503,7 @@ static const char *media_type(enum AVMediaType t) {
     case AVMEDIA_TYPE_VIDEO: return "video";
     case AVMEDIA_TYPE_AUDIO: return "audio";
     case AVMEDIA_TYPE_SUBTITLE: return "subtitle";
+    case AVMEDIA_TYPE_ATTACHMENT: return "attachment";
     default: return "other";
   }
 }
@@ -521,6 +544,13 @@ static void probe_json(AVFormatContext *ctx, sbuf *b) {
       sb_put(b, ",\"pixel_format\":", 16);
       const char *pf = av_get_pix_fmt_name((enum AVPixelFormat)p->format);
       sb_json(b, pf ? pf : "unknown");
+      const AVPacketSideData *dv = av_packet_side_data_get(
+          p->coded_side_data, p->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
+      if (dv && dv->size >= sizeof(AVDOVIDecoderConfigurationRecord)) {
+        const AVDOVIDecoderConfigurationRecord *cfg = (const void *)dv->data;
+        sb_printf(b, ",\"dv_profile\":%d,\"dv_enhancement_layer\":%s",
+                  cfg->dv_profile, cfg->el_present_flag ? "true" : "false");
+      }
     } else if (p->codec_type == AVMEDIA_TYPE_AUDIO) {
       sb_printf(b, ",\"sample_rate\":%d,\"channels\":%d", p->sample_rate,
                 p->ch_layout.nb_channels);
@@ -533,8 +563,9 @@ static void probe_json(AVFormatContext *ctx, sbuf *b) {
     sb_json(b, lang ? lang->value : "");
     sb_put(b, ",\"title\":", 9);
     sb_json(b, title ? title->value : "");
-    sb_printf(b, ",\"default\":%s}",
-              (st->disposition & AV_DISPOSITION_DEFAULT) ? "true" : "false");
+    sb_printf(b, ",\"default\":%s,\"forced\":%s}",
+              (st->disposition & AV_DISPOSITION_DEFAULT) ? "true" : "false",
+              (st->disposition & AV_DISPOSITION_FORCED) ? "true" : "false");
   }
   sb_put(b, "]}", 2);
 }
@@ -593,7 +624,7 @@ int32_t opx_media_job_create(const char *plan_json, opx_media_job **job) {
       !json_str(plan_json, "input", input, sizeof input) ||
       !json_str(plan_json, "output", output, sizeof output))
     return OPX_E_INVALID_ARGUMENT;
-  if (strcmp(op, "snapshot") != 0 && strcmp(op, "remux") != 0 &&
+  if (strcmp(op, "snapshot") != 0 && strcmp(op, "animated_preview") != 0 && strcmp(op, "remux") != 0 &&
       strcmp(op, "transcode") != 0)
     return OPX_E_INVALID_ARGUMENT;
   if (!is_absolute_path(output)) return OPX_E_ACCESS_DENIED;
@@ -639,6 +670,7 @@ typedef struct {
   char output[OPX_MAX_TEXT];
   int64_t start_us, end_us, total_us;
   int64_t last_report;
+  FILE *subtitle_index;
 } worker;
 
 static void fit_box(int w, int h, int max_long, int max_short, int *ow,
@@ -721,6 +753,63 @@ static uint8_t *rotate_rgb(const uint8_t *src, int w, int h, int stride,
   return dst;
 }
 
+// A fixed host-owned HDR -> SDR graph. No caller-supplied filter text.
+typedef struct {
+  AVFilterGraph *graph;
+  AVFilterContext *source, *sink;
+} tone_mapper;
+
+static int map_sdr(tone_mapper *m, AVFrame *input, AVFrame *output) {
+  if (input->color_trc != AVCOL_TRC_SMPTE2084 &&
+      input->color_trc != AVCOL_TRC_ARIB_STD_B67)
+    return av_frame_ref(output, input);
+  int err;
+  if (!m->graph) {
+    char args[256];
+    m->graph = avfilter_graph_alloc();
+    if (!m->graph) return AVERROR(ENOMEM);
+    m->graph->nb_threads = 2;
+    AVRational sar = input->sample_aspect_ratio;
+    if (!sar.num || !sar.den) sar = (AVRational){1, 1};
+    snprintf(args, sizeof args,
+        "video_size=%dx%d:pix_fmt=%d:time_base=1/1000000:pixel_aspect=%d/%d",
+        input->width, input->height, input->format, sar.num, sar.den);
+    err = avfilter_graph_create_filter(&m->source, avfilter_get_by_name("buffer"),
+                                       "in", args, NULL, m->graph);
+    if (err < 0) return err;
+    err = avfilter_graph_create_filter(&m->sink, avfilter_get_by_name("buffersink"),
+                                       "out", NULL, NULL, m->graph);
+    if (err < 0) return err;
+    AVFilterInOut *in = avfilter_inout_alloc(), *out = avfilter_inout_alloc();
+    if (!in || !out) {
+      avfilter_inout_free(&in); avfilter_inout_free(&out);
+      return AVERROR(ENOMEM);
+    }
+    out->name = av_strdup("in"); out->filter_ctx = m->source; out->pad_idx = 0;
+    in->name = av_strdup("out"); in->filter_ctx = m->sink; in->pad_idx = 0;
+    err = avfilter_graph_parse_ptr(m->graph,
+        "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+        "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=limited,format=yuv420p",
+        &in, &out, NULL);
+    avfilter_inout_free(&in); avfilter_inout_free(&out);
+    if (err < 0) return err;
+    err = avfilter_graph_config(m->graph, NULL);
+    if (err < 0) return err;
+  }
+  err = av_buffersrc_add_frame_flags(m->source, input, AV_BUFFERSRC_FLAG_KEEP_REF);
+  if (err < 0) return err;
+  err = av_buffersink_get_frame(m->sink, output);
+  if (err >= 0) {
+    output->color_primaries = AVCOL_PRI_BT709;
+    output->color_trc = AVCOL_TRC_BT709;
+    output->colorspace = AVCOL_SPC_BT709;
+    output->color_range = AVCOL_RANGE_MPEG;
+    av_frame_remove_side_data(output, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
+    av_frame_remove_side_data(output, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+  }
+  return err;
+}
+
 // ------------------------------------------------------------ job: snapshot
 
 static int run_snapshot(worker *w) {
@@ -730,8 +819,10 @@ static int run_snapshot(worker *w) {
   int max_short = (int)json_i64(w->plan, "max_short", 720);
   int quality = (int)json_i64(w->plan, "image_quality", 3);
   char codec_name[16] = "mjpeg";
-  json_str(w->plan, "image_codec", codec_name, sizeof codec_name);
-  if (strcmp(codec_name, "mjpeg") != 0 && strcmp(codec_name, "png") != 0)
+  if (!json_str(w->plan, "image_codec", codec_name, sizeof codec_name))
+    snprintf(codec_name, sizeof codec_name, "mjpeg");
+  if (strcmp(codec_name, "mjpeg") && strcmp(codec_name, "png") &&
+      strcmp(codec_name, "libwebp"))
     return AVERROR(EINVAL);
   if (vindex < 0)
     vindex = av_find_best_stream(w->in, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
@@ -754,6 +845,7 @@ static int run_snapshot(worker *w) {
   AVCodecContext *enc = NULL;
   uint8_t *rgb = NULL, *rotated = NULL;
   AVFrame *yuv = NULL;
+  tone_mapper mapper = {0};
   if (!pkt || !frame) {
     err = AVERROR(ENOMEM);
     goto done;
@@ -806,6 +898,12 @@ static int run_snapshot(worker *w) {
     if (!picked && err < 0 && err != AVERROR(EAGAIN)) goto done;
   }
   job_update(w->job, OPX_STATE_FINALIZING, -1, -1, INT64_MIN);
+  AVFrame *sdr = av_frame_alloc();
+  if (!sdr) { err = AVERROR(ENOMEM); goto done; }
+  err = map_sdr(&mapper, picked, sdr);
+  if (err < 0) { av_frame_free(&sdr); goto done; }
+  av_frame_free(&picked);
+  picked = sdr;
   int rotation = ((int)(stream_rotation(st) + 45) / 90 * 90) % 360;
   int sw, sh;
   fit_box(picked->width, picked->height, max_long, max_short, &sw, &sh);
@@ -818,6 +916,12 @@ static int run_snapshot(worker *w) {
     err = AVERROR(ENOMEM);
     goto done;
   }
+  int matrix = picked->colorspace == AVCOL_SPC_BT709 ? SWS_CS_ITU709
+      : picked->colorspace == AVCOL_SPC_BT2020_NCL ? SWS_CS_BT2020 : SWS_CS_DEFAULT;
+  err = sws_setColorspaceDetails(sws, sws_getCoefficients(matrix),
+      picked->color_range == AVCOL_RANGE_JPEG,
+      sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
+  if (err < 0) goto done;
   uint8_t *dst_planes[4] = {rgb};
   int dst_strides[4] = {stride};
   sws_scale(sws, (const uint8_t *const *)picked->data, picked->linesize, 0,
@@ -848,8 +952,10 @@ static int run_snapshot(worker *w) {
   enc->width = fw;
   enc->height = fh;
   enc->time_base = (AVRational){1, 25};
-  enc->pix_fmt = png ? AV_PIX_FMT_RGB24 : AV_PIX_FMT_YUVJ420P;
-  if (!png) {
+  int webp = !strcmp(codec_name, "libwebp");
+  enc->pix_fmt = png ? AV_PIX_FMT_RGB24 : webp ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_YUVJ420P;
+  if (webp) av_opt_set_double(enc->priv_data, "quality", 75, 0);
+  if (!png && !webp) {
     enc->flags |= AV_CODEC_FLAG_QSCALE;
     enc->global_quality = FF_QP2LAMBDA * (quality < 2 ? 2 : quality > 20 ? 20 : quality);
   }
@@ -866,7 +972,7 @@ static int run_snapshot(worker *w) {
              img + (size_t)y * stride, (size_t)fw * 3);
   } else {
     sws_freeContext(sws);
-    sws = sws_getContext(fw, fh, AV_PIX_FMT_RGB24, fw, fh, AV_PIX_FMT_YUVJ420P,
+    sws = sws_getContext(fw, fh, AV_PIX_FMT_RGB24, fw, fh, enc->pix_fmt,
                          SWS_BICUBIC, NULL, NULL, NULL);
     if (!sws) {
       err = AVERROR(ENOMEM);
@@ -885,6 +991,7 @@ static int run_snapshot(worker *w) {
   err = write_file(w->output, pkt->data, pkt->size);
   av_packet_unref(pkt);
 done:
+  avfilter_graph_free(&mapper.graph);
   av_free(rgb);
   av_free(rotated);
   sws_freeContext(sws);
@@ -894,6 +1001,129 @@ done:
   av_packet_free(&pkt);
   avcodec_free_context(&enc);
   avcodec_free_context(&dec);
+  return err;
+}
+
+// Fixed six-second preview: three two-second excerpts at 20/50/80%, 2 fps.
+// Seeking and decoding stay inside this job's cancellable, guarded input.
+static int run_animated_preview(worker *w) {
+  int index = (int)json_i64(w->plan, "video_stream", -1);
+  if (index < 0 || index >= (int)w->in->nb_streams ||
+      w->in->streams[index]->codecpar->codec_type != AVMEDIA_TYPE_VIDEO ||
+      w->in->duration <= 0) return AVERROR(EINVAL);
+  AVStream *st = w->in->streams[index];
+  int err = 0;
+  AVCodecContext *dec = open_decoder(st, 2, &err), *enc = NULL;
+  AVFrame *frame = av_frame_alloc(), *sdr = av_frame_alloc(), *scaled = av_frame_alloc();
+  AVFrame *rotated = av_frame_alloc();
+  AVPacket *pkt = av_packet_alloc();
+  struct SwsContext *sws = NULL;
+  tone_mapper mapper = {0};
+  if (!dec || !frame || !sdr || !scaled || !rotated || !pkt) {
+    if (err >= 0) err = AVERROR(ENOMEM);
+    goto done;
+  }
+  const AVCodec *codec = avcodec_find_encoder_by_name("libwebp_anim");
+  if (!codec) { err = AVERROR_ENCODER_NOT_FOUND; goto done; }
+  enc = avcodec_alloc_context3(codec);
+  if (!enc) { err = AVERROR(ENOMEM); goto done; }
+  int rotation = ((int)(stream_rotation(st) + 45) / 90 * 90) % 360;
+  int width, height;
+  fit_box(dec->width, dec->height, 320, 180, &width, &height);
+  enc->width = rotation == 90 || rotation == 270 ? height : width;
+  enc->height = rotation == 90 || rotation == 270 ? width : height;
+  enc->pix_fmt = AV_PIX_FMT_YUV420P;
+  enc->time_base = (AVRational){1, 2};
+  enc->framerate = (AVRational){2, 1};
+  av_opt_set_double(enc->priv_data, "quality", 60, 0);
+  err = avcodec_open2(enc, codec, NULL);
+  if (err < 0) goto done;
+  scaled->format = enc->pix_fmt;
+  scaled->width = width; scaled->height = height;
+  err = av_frame_get_buffer(scaled, 0);
+  if (err < 0) goto done;
+  if (rotation) {
+    rotated->format = enc->pix_fmt;
+    rotated->width = enc->width; rotated->height = enc->height;
+    err = av_frame_get_buffer(rotated, 0);
+    if (err < 0) goto done;
+  }
+  w->total_us = 6000000;
+  job_update(w->job, OPX_STATE_RUNNING, -1, 0, w->total_us);
+  for (int sample = 0; sample < 12; sample++) {
+    if (cancelled(w)) { err = AVERROR_EXIT; goto done; }
+    int64_t time = w->in->duration * (2 + 3 * (sample / 4)) / 10 +
+                    (sample % 4) * 500000;
+    if (time >= w->in->duration) time = w->in->duration - 1;
+    int64_t target = av_rescale_q(time, AV_TIME_BASE_Q, st->time_base);
+    if (st->start_time != AV_NOPTS_VALUE) target += st->start_time;
+    err = av_seek_frame(w->in, index, target, AVSEEK_FLAG_BACKWARD);
+    if (err < 0) goto done;
+    avcodec_flush_buffers(dec);
+    int found = 0, eof = 0, count = 0;
+    while (!found) {
+      if (cancelled(w)) { err = AVERROR_EXIT; goto done; }
+      err = avcodec_receive_frame(dec, frame);
+      if (err >= 0) {
+        if (frame->best_effort_timestamp == AV_NOPTS_VALUE ||
+            frame->best_effort_timestamp >= target || ++count >= 600) found = 1;
+        else { av_frame_unref(frame); continue; }
+      } else if (err == AVERROR(EAGAIN) && !eof) {
+        err = av_read_frame(w->in, pkt);
+        if (err == AVERROR_EOF) { eof = 1; err = avcodec_send_packet(dec, NULL); }
+        else if (err >= 0 && pkt->stream_index == index) err = avcodec_send_packet(dec, pkt);
+        av_packet_unref(pkt);
+        if (err < 0) goto done;
+        continue;
+      } else goto done;
+    }
+    av_frame_unref(sdr);
+    err = map_sdr(&mapper, frame, sdr);
+    av_frame_unref(frame);
+    if (err < 0) goto done;
+    sws = sws_getCachedContext(sws, sdr->width, sdr->height, sdr->format,
+        width, height, enc->pix_fmt, SWS_BICUBIC, NULL, NULL, NULL);
+    if (!sws) { err = AVERROR(ENOMEM); goto done; }
+    err = av_frame_make_writable(scaled);
+    if (err < 0) goto done;
+    sws_scale(sws, (const uint8_t *const *)sdr->data, sdr->linesize, 0,
+              sdr->height, scaled->data, scaled->linesize);
+    AVFrame *encoded = scaled;
+    if (rotation) {
+      err = av_frame_make_writable(rotated);
+      if (err < 0) goto done;
+      for (int plane = 0; plane < 3; plane++) {
+        int pw = plane ? width / 2 : width, ph = plane ? height / 2 : height;
+        for (int y = 0; y < ph; y++) for (int x = 0; x < pw; x++) {
+          int dx = rotation == 90 ? ph - 1 - y : rotation == 180 ? pw - 1 - x : y;
+          int dy = rotation == 90 ? x : rotation == 180 ? ph - 1 - y : pw - 1 - x;
+          rotated->data[plane][(size_t)dy * rotated->linesize[plane] + dx] =
+              scaled->data[plane][(size_t)y * scaled->linesize[plane] + x];
+        }
+      }
+      encoded = rotated;
+    }
+    encoded->pts = sample; encoded->duration = 1;
+    err = avcodec_send_frame(enc, encoded);
+    if (err < 0) goto done;
+    err = avcodec_receive_packet(enc, pkt);
+    if (err != AVERROR(EAGAIN)) {
+      if (err >= 0) err = AVERROR_INVALIDDATA;
+      goto done;
+    }
+    job_update(w->job, -1, -1, (sample + 1) * 500000, INT64_MIN);
+  }
+  err = avcodec_send_frame(enc, NULL);
+  if (err < 0) goto done;
+  err = avcodec_receive_packet(enc, pkt);
+  if (err < 0) goto done;
+  if (pkt->size > 2 * 1024 * 1024) { err = AVERROR(ENOSPC); goto done; }
+  err = write_file(w->output, pkt->data, pkt->size);
+done:
+  av_packet_free(&pkt);
+  av_frame_free(&frame); av_frame_free(&sdr); av_frame_free(&scaled); av_frame_free(&rotated);
+  avcodec_free_context(&dec); avcodec_free_context(&enc);
+  sws_freeContext(sws); avfilter_graph_free(&mapper.graph);
   return err;
 }
 
@@ -909,6 +1139,9 @@ typedef struct {
   SwrContext *swr;
   AVAudioFifo *fifo;
   AVFrame *frame, *scaled;
+  AVFrame *sdr;
+  tone_mapper mapper;
+  AVBSFContext *bsf;
   int64_t next_pts, last_pts;
   int64_t first_dts;  // copy: offset applied to output timestamps
 } track;
@@ -958,6 +1191,12 @@ static int setup_video_encoder(worker *w, track *t, AVStream *ist,
   enc->color_trc = t->dec->color_trc;
   enc->colorspace = t->dec->colorspace;
   enc->color_range = AVCOL_RANGE_MPEG;
+  if (t->dec->color_trc == AVCOL_TRC_SMPTE2084 ||
+      t->dec->color_trc == AVCOL_TRC_ARIB_STD_B67) {
+    enc->color_primaries = AVCOL_PRI_BT709;
+    enc->color_trc = AVCOL_TRC_BT709;
+    enc->colorspace = AVCOL_SPC_BT709;
+  }
   if (w->out->oformat->flags & AVFMT_GLOBALHEADER)
     enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
   err = avcodec_open2(enc, codec, NULL);
@@ -1063,6 +1302,12 @@ static int encode_video_frame(worker *w, track *t, AVFrame *in) {
     err = avcodec_send_frame(t->enc, NULL);
     return err < 0 && err != AVERROR_EOF ? err : write_encoded(w, t);
   }
+  if (!t->sdr) t->sdr = av_frame_alloc();
+  if (!t->sdr) return AVERROR(ENOMEM);
+  av_frame_unref(t->sdr);
+  err = map_sdr(&t->mapper, in, t->sdr);
+  if (err < 0) return err;
+  in = t->sdr;
   if (!t->sws) {
     t->sws = sws_getContext(in->width, in->height,
                             (enum AVPixelFormat)in->format, t->scaled->width,
@@ -1205,10 +1450,158 @@ static int copy_packet(worker *w, track *t, AVPacket *pkt, int *past_end) {
   int64_t offset = av_rescale_q(w->start_us, AV_TIME_BASE_Q, ist->time_base);
   if (pkt->pts != AV_NOPTS_VALUE) pkt->pts -= offset;
   if (pkt->dts != AV_NOPTS_VALUE) pkt->dts -= offset;
+  if (w->subtitle_index) {
+    if (pkt->pts == AV_NOPTS_VALUE) return AVERROR_INVALIDDATA;
+    int64_t us = av_rescale_q(pkt->pts, ist->time_base, AV_TIME_BASE_Q);
+    int64_t ms = us > 0 ? us / 1000 : 0;
+    if (fprintf(w->subtitle_index,
+        "timestamp: %02lld:%02lld:%02lld:%03lld, filepos: %09llx\n",
+        (long long)(ms / 3600000), (long long)(ms / 60000 % 60),
+        (long long)(ms / 1000 % 60), (long long)(ms % 1000),
+        (unsigned long long)avio_tell(w->out->pb)) < 0) return AVERROR(EIO);
+  }
   av_packet_rescale_ts(pkt, ist->time_base, ost->time_base);
   pkt->stream_index = t->out_index;
   pkt->pos = -1;
   return av_interleaved_write_frame(w->out, pkt);
+}
+
+static int setup_subtitle_encoder(track *t, AVStream *ist, AVStream *ost) {
+  int err = 0;
+  t->dec = open_decoder(ist, 1, &err);
+  if (!t->dec) return err;
+  const AVCodec *codec = avcodec_find_encoder_by_name("subrip");
+  if (!codec) return AVERROR_ENCODER_NOT_FOUND;
+  t->enc = avcodec_alloc_context3(codec);
+  if (!t->enc) return AVERROR(ENOMEM);
+  t->enc->time_base = AV_TIME_BASE_Q;
+  if (t->dec->subtitle_header_size > 0) {
+    t->enc->subtitle_header = av_mallocz(t->dec->subtitle_header_size +
+                                        AV_INPUT_BUFFER_PADDING_SIZE);
+    if (!t->enc->subtitle_header) return AVERROR(ENOMEM);
+    memcpy(t->enc->subtitle_header, t->dec->subtitle_header,
+           t->dec->subtitle_header_size);
+    t->enc->subtitle_header_size = t->dec->subtitle_header_size;
+  }
+  err = avcodec_open2(t->enc, codec, NULL);
+  if (err < 0) return err;
+  ost->time_base = AV_TIME_BASE_Q;
+  return avcodec_parameters_from_context(ost->codecpar, t->enc);
+}
+
+static int transcode_subtitle_packet(worker *w, track *t, AVPacket *pkt,
+                                      int *past_end) {
+  AVStream *ist = w->in->streams[t->in_index];
+  AVStream *ost = w->out->streams[t->out_index];
+  AVSubtitle sub = {0};
+  int got = 0;
+  int err = avcodec_decode_subtitle2(t->dec, &sub, &got, pkt);
+  if (err < 0 || !got) {
+    avsubtitle_free(&sub);
+    return err < 0 ? err : 0;
+  }
+  int64_t pts = sub.pts;
+  if (pts == AV_NOPTS_VALUE && pkt->pts != AV_NOPTS_VALUE)
+    pts = av_rescale_q(pkt->pts, ist->time_base, AV_TIME_BASE_Q);
+  if (pts == AV_NOPTS_VALUE) { avsubtitle_free(&sub); return AVERROR_INVALIDDATA; }
+  int64_t start = pts + (int64_t)sub.start_display_time * 1000;
+  int64_t end = pts + (int64_t)sub.end_display_time * 1000;
+  if (w->end_us > 0 && start >= w->end_us) *past_end = 1;
+  if (end <= w->start_us || *past_end) { avsubtitle_free(&sub); return 0; }
+  if (start < w->start_us) start = w->start_us;
+  if (w->end_us > 0 && end > w->end_us) end = w->end_us;
+  AVPacket *out = av_packet_alloc();
+  if (!out) { avsubtitle_free(&sub); return AVERROR(ENOMEM); }
+  err = av_new_packet(out, 1024 * 1024);
+  if (err >= 0) err = avcodec_encode_subtitle(t->enc, out->data, out->size, &sub);
+  avsubtitle_free(&sub);
+  if (err > 0) {
+    out->size = err;
+    out->pts = out->dts = av_rescale_q(start - w->start_us, AV_TIME_BASE_Q, ost->time_base);
+    out->duration = av_rescale_q(end - start, AV_TIME_BASE_Q, ost->time_base);
+    out->stream_index = t->out_index;
+    report(w, start);
+    err = av_interleaved_write_frame(w->out, out);
+  }
+  av_packet_free(&out);
+  return err < 0 ? err : 0;
+}
+
+static int setup_dv_base_layer(track *t, AVStream *ist, AVStream *ost) {
+  const AVPacketSideData *dv = av_packet_side_data_get(
+      ist->codecpar->coded_side_data, ist->codecpar->nb_coded_side_data,
+      AV_PKT_DATA_DOVI_CONF);
+  if (ist->codecpar->codec_id != AV_CODEC_ID_HEVC || !dv ||
+      dv->size < sizeof(AVDOVIDecoderConfigurationRecord) ||
+      ((const AVDOVIDecoderConfigurationRecord *)dv->data)->dv_profile != 7)
+    return AVERROR(ENOTSUP);
+  const AVBitStreamFilter *filter = av_bsf_get_by_name("dovi_split");
+  if (!filter) return AVERROR_BSF_NOT_FOUND;
+  int err = av_bsf_alloc(filter, &t->bsf);
+  if (err < 0) return err;
+  err = avcodec_parameters_copy(t->bsf->par_in, ist->codecpar);
+  if (err < 0) return err;
+  t->bsf->time_base_in = ist->time_base;
+  err = av_opt_set(t->bsf->priv_data, "mode", "bl", 0);
+  if (err >= 0) err = av_bsf_init(t->bsf);
+  if (err >= 0) err = avcodec_parameters_copy(ost->codecpar, t->bsf->par_out);
+  if (err < 0) return err;
+  av_packet_side_data_remove(ost->codecpar->coded_side_data,
+      &ost->codecpar->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
+  ost->codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');
+  return 0;
+}
+
+static int copy_filtered_packet(worker *w, track *t, AVPacket *pkt, int *past_end) {
+  if (!t->bsf) return copy_packet(w, t, pkt, past_end);
+  int err = av_bsf_send_packet(t->bsf, pkt);
+  if (err < 0) return err;
+  AVPacket *filtered = av_packet_alloc();
+  if (!filtered) return AVERROR(ENOMEM);
+  while ((err = av_bsf_receive_packet(t->bsf, filtered)) >= 0) {
+    av_packet_rescale_ts(filtered, t->bsf->time_base_out,
+                        w->in->streams[t->in_index]->time_base);
+    err = copy_packet(w, t, filtered, past_end);
+    av_packet_unref(filtered);
+    if (err < 0) break;
+  }
+  av_packet_free(&filtered);
+  return err == AVERROR(EAGAIN) || err == AVERROR_EOF ? 0 : err;
+}
+
+static int open_vobsub_index(worker *w, AVStream *st) {
+  AVCodecParameters *p = st->codecpar;
+  if (p->codec_id != AV_CODEC_ID_DVD_SUBTITLE || !p->extradata ||
+      p->extradata_size <= 0 || p->extradata_size > 65536 ||
+      !strstr((const char *)p->extradata, "palette:")) return AVERROR(ENOTSUP);
+  char path[OPX_MAX_TEXT];
+  if (strlen(w->output) + 5 > sizeof path) return AVERROR(EINVAL);
+  snprintf(path, sizeof path, "%s.idx", w->output);
+  w->subtitle_index = fopen(path, "wb");
+  if (!w->subtitle_index) return AVERROR(errno);
+  fputs("# VobSub index file, v7 (do not modify this line!)\n", w->subtitle_index);
+  const char *line = (const char *)p->extradata;
+  const char *end = line + p->extradata_size;
+  int size_found = 0;
+  while (line < end) {
+    const char *next = memchr(line, '\n', end - line);
+    size_t length = next ? (size_t)(next - line) : (size_t)(end - line);
+    if ((length >= 5 && !strncmp(line, "size:", 5)) ||
+        (length >= 8 && !strncmp(line, "palette:", 8)) ||
+        (length >= 14 && !strncmp(line, "custom colors:", 14))) {
+      if (!strncmp(line, "size:", 5)) size_found = 1;
+      fwrite(line, 1, length, w->subtitle_index);
+      fputc('\n', w->subtitle_index);
+    }
+    line += length + (next ? 1 : 0);
+  }
+  if (!size_found) {
+    if (p->width <= 0 || p->height <= 0) return AVERROR(ENOTSUP);
+    fprintf(w->subtitle_index, "size: %dx%d\n", p->width, p->height);
+  }
+  fprintf(w->subtitle_index, "forced subs: %s\nlangidx: 0\nid: --, index: 0\n",
+          st->disposition & AV_DISPOSITION_FORCED ? "ON" : "OFF");
+  return ferror(w->subtitle_index) ? AVERROR(EIO) : 0;
 }
 
 static int run_mux(worker *w, int transcode) {
@@ -1234,12 +1627,18 @@ static int run_mux(worker *w, int transcode) {
       err = AVERROR_STREAM_NOT_FOUND;
       goto done;
     }
-    if (mode == MODE_ENCODE && (!transcode || i == 2)) {
-      err = AVERROR(EINVAL);  // subtitles are never re-encoded here
+    if (mode == MODE_ENCODE && !transcode) {
+      err = AVERROR(EINVAL);
       goto done;
     }
     AVStream *ist = w->in->streams[index];
-    if (mode == MODE_COPY &&
+    int vobsub = !strcmp(format, "vob") && json_i64(w->plan, "subtitle_vobsub", 0);
+    if (vobsub) {
+      if (i != 2 || ntracks != 0) { err = AVERROR(EINVAL); goto done; }
+      err = open_vobsub_index(w, ist);
+      if (err < 0) goto done;
+    }
+    if (mode == MODE_COPY && !vobsub &&
         avformat_query_codec(w->out->oformat, ist->codecpar->codec_id,
                              FF_COMPLIANCE_NORMAL) != 1) {
       err = AVERROR(ENOTSUP);  // reported as preset incompatible
@@ -1263,8 +1662,20 @@ static int run_mux(worker *w, int transcode) {
       if (err < 0) goto done;
       ost->codecpar->codec_tag = 0;
       ost->time_base = ist->time_base;
+      if (types[i] == AVMEDIA_TYPE_VIDEO && json_i64(w->plan, "dv_compatible", 0)) {
+        err = setup_dv_base_layer(t, ist, ost);
+        if (err < 0) goto done;
+        av_dict_set(&w->out->metadata, "comment",
+            "HDR10 base-layer export. Dolby Vision RPU and enhancement layer removed; FEL detail is lost.", 0);
+      }
     } else if (types[i] == AVMEDIA_TYPE_VIDEO) {
       err = setup_video_encoder(w, t, ist, ost);
+      if (err < 0) goto done;
+    } else if (types[i] == AVMEDIA_TYPE_SUBTITLE) {
+      char codec[32] = {0};
+      json_str(w->plan, "subtitle_codec", codec, sizeof codec);
+      if (strcmp(codec, "subrip")) { err = AVERROR(EINVAL); goto done; }
+      err = setup_subtitle_encoder(t, ist, ost);
       if (err < 0) goto done;
     } else {
       err = setup_audio_encoder(w, t, ist, ost);
@@ -1274,6 +1685,26 @@ static int run_mux(worker *w, int transcode) {
   if (ntracks == 0) {
     err = AVERROR_STREAM_NOT_FOUND;
     goto done;
+  }
+  // Matroska subtitle bundles retain embedded fonts with their original
+  // metadata. They are codec extradata, never opened as filesystem paths.
+  if (!strcmp(format, "matroska") &&
+      json_i64(w->plan, "subtitle_attachments", 0)) {
+    size_t attachment_bytes = 0;
+    unsigned attachment_count = 0;
+    for (unsigned i = 0; i < w->in->nb_streams; i++) {
+      AVStream *ist = w->in->streams[i];
+      if (ist->codecpar->codec_type != AVMEDIA_TYPE_ATTACHMENT) continue;
+      attachment_bytes += ist->codecpar->extradata_size;
+      if (++attachment_count > 64 || attachment_bytes > 64 * 1024 * 1024) {
+        err = AVERROR(EINVAL); goto done;
+      }
+      AVStream *ost = avformat_new_stream(w->out, NULL);
+      if (!ost) { err = AVERROR(ENOMEM); goto done; }
+      err = avcodec_parameters_copy(ost->codecpar, ist->codecpar);
+      if (err < 0) goto done;
+      av_dict_copy(&ost->metadata, ist->metadata, 0);
+    }
   }
   for (unsigned i = 0; i < w->in->nb_streams; i++) {
     int used = 0;
@@ -1289,6 +1720,9 @@ static int run_mux(worker *w, int transcode) {
   AVDictionary *mux_opts = NULL;
   if (!strcmp(format, "mp4") || !strcmp(format, "ipod"))
     av_dict_set(&mux_opts, "movflags", "+faststart", 0);
+  if (!strcmp(format, "chromaprint"))
+    av_dict_set(&mux_opts, "fp_format", "raw", 0);
+  if (w->subtitle_index) av_dict_set(&mux_opts, "preload", "0", 0);
   err = avformat_write_header(w->out, &mux_opts);
   av_dict_free(&mux_opts);
   if (err < 0) goto done;
@@ -1334,14 +1768,19 @@ static int run_mux(worker *w, int transcode) {
       continue;
     }
     int past_end = 0;
-    err = t->mode == MODE_COPY ? copy_packet(w, t, pkt, &past_end)
-                               : transcode_packet(w, t, pkt, &past_end);
+    err = t->mode == MODE_COPY ? copy_filtered_packet(w, t, pkt, &past_end)
+          : t->type == AVMEDIA_TYPE_SUBTITLE
+              ? transcode_subtitle_packet(w, t, pkt, &past_end)
+              : transcode_packet(w, t, pkt, &past_end);
     av_packet_unref(pkt);
     if (err < 0) break;
     if (past_end) ended[k] = 1;
     int all = 1;
+    int has_av = 0;
     for (int m = 0; m < ntracks; m++)
-      all &= ended[m] || tracks[m].type == AVMEDIA_TYPE_SUBTITLE;
+      has_av |= tracks[m].type != AVMEDIA_TYPE_SUBTITLE;
+    for (int m = 0; m < ntracks; m++)
+      all &= ended[m] || (has_av && tracks[m].type == AVMEDIA_TYPE_SUBTITLE);
     if (all) break;
   }
   av_packet_free(&pkt);
@@ -1350,7 +1789,12 @@ static int run_mux(worker *w, int transcode) {
   // Flush decoders, buffered audio and encoders (delayed frames included).
   for (int k = 0; k < ntracks && err >= 0; k++) {
     track *t = &tracks[k];
-    if (t->mode != MODE_ENCODE) continue;
+    if (t->bsf) {
+      int past_end = 0;
+      err = copy_filtered_packet(w, t, NULL, &past_end);
+      if (err < 0) break;
+    }
+    if (t->mode != MODE_ENCODE || t->type == AVMEDIA_TYPE_SUBTITLE) continue;
     int past_end = 0;
     err = transcode_packet(w, t, NULL, &past_end);
     if (err >= 0)
@@ -1360,6 +1804,10 @@ static int run_mux(worker *w, int transcode) {
   if (err >= 0 && cancelled(w)) err = AVERROR_EXIT;
   if (err >= 0) err = av_write_trailer(w->out);
 done:
+  if (w->subtitle_index) {
+    if (fclose(w->subtitle_index) && err >= 0) err = AVERROR(EIO);
+    w->subtitle_index = NULL;
+  }
   for (int k = 0; k < 3; k++) {
     avcodec_free_context(&tracks[k].dec);
     avcodec_free_context(&tracks[k].enc);
@@ -1368,6 +1816,9 @@ done:
     if (tracks[k].fifo) av_audio_fifo_free(tracks[k].fifo);
     av_frame_free(&tracks[k].frame);
     av_frame_free(&tracks[k].scaled);
+    av_frame_free(&tracks[k].sdr);
+    avfilter_graph_free(&tracks[k].mapper.graph);
+    av_bsf_free(&tracks[k].bsf);
   }
   if (w->out) {
     if (w->out->pb) avio_closep(&w->out->pb);
@@ -1415,12 +1866,16 @@ static void *job_main(void *arg)
       w.total_us = end > w.start_us ? end - w.start_us : 0;
       job_update(job, -1, -1, 0, w.total_us);
     }
-    err = strcmp(op, "snapshot") == 0 ? run_snapshot(&w)
-                                      : run_mux(&w, !strcmp(op, "transcode"));
+    err = !strcmp(op, "snapshot") ? run_snapshot(&w)
+          : !strcmp(op, "animated_preview") ? run_animated_preview(&w)
+          : run_mux(&w, !strcmp(op, "transcode"));
   }
   if (w.in) avformat_close_input(&w.in);
   if (err < 0) {
     unlink_file(w.output);  // never leave a partial file looking complete
+    char sidecar[OPX_MAX_TEXT + 5];
+    snprintf(sidecar, sizeof sidecar, "%s.idx", w.output);
+    unlink_file(sidecar);
     int code = error_code(err, &w);
     job_update(job, code == OPX_E_CANCELLED ? OPX_STATE_CANCELLED
                                             : OPX_STATE_FAILED,

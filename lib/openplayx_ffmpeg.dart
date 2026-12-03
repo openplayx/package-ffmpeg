@@ -5,5 +5,6 @@
 library;
 
 export 'src/models.dart';
+export 'src/audio_fingerprint.dart';
 export 'src/presets.dart';
 export 'src/processor.dart' show MediaProcessor, MediaJob;

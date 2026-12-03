@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   ffi: ^2.1.4
+  archive: ^4.7.1
 dev_dependencies:
   flutter_test:
     sdk: flutter

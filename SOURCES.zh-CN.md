@@ -32,7 +32,11 @@
 
 | 项目 / 上游 | 固定版本或提交 | 用途 | 上游许可材料 |
 |---|---|---|---|
-| [libaom](https://aomedia.googlesource.com/aom/) | 3.15.3 | AV1 编解码 | BSD 类许可；`LICENSE`、`PATENTS` |
+| [libaom](https://aomedia.googlesource.com/aom/) | 3.15.3 | AV1 编码 | BSD 类许可；`LICENSE`、`PATENTS` |
+| [dav1d](https://code.videolan.org/videolan/dav1d) | 1.5.5 | AV1 解码 | BSD-2-Clause；上游声明 |
+| [zimg](https://github.com/sekrit-twc/zimg) | 3.0.6 | 通过 zscale 转换 HDR 色彩空间与传递函数 | WTFPL；`COPYING` |
+| [libwebp](https://chromium.googlesource.com/webm/libwebp) | 1.6.0 | 静态／动态 WebP 输出，含 sharpyuv | BSD 类许可；`COPYING`、`PATENTS` |
+| [Chromaprint](https://github.com/acoustid/chromaprint) | 1.6.2 | 本地音频指纹；使用随源码提供的 KissFFT，不反向依赖 FFmpeg | 自有代码 MIT；随包重采样器 LGPL-2.1；KissFFT BSD；见 `LICENSE.md` |
 | [Opus](https://opus-codec.org/) | 1.6.1 | Opus 编解码支持 | BSD 类许可；`COPYING` |
 | [libvpx](https://github.com/webmproject/libvpx) | 1.17.0 | VP8/VP9 编码 | BSD 类许可；`LICENSE`、`PATENTS` |
 | [LAME](https://lame.sourceforge.io/) | 4.0 | MP3 编码 | LGPL；`COPYING`、`LICENSE` |

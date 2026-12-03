@@ -1,6 +1,6 @@
 import 'models.dart';
 
-enum MediaOperation { transcode, extractAudio, snapshot }
+enum MediaOperation { transcode, extractAudio, snapshot, extractSubtitle }
 
 /// Host-defined, controlled execution plans. Callers choose a preset and a
 /// few explicit parameters; FFmpeg options are never passed through.
@@ -41,6 +41,36 @@ class MediaPreset {
     MediaOperation.snapshot,
     'Decode one frame at the given time, fit within 1280x720, honour rotation, save as JPEG.',
   );
+  static const subtitleExtract = MediaPreset._(
+    'subtitle.extract',
+    1,
+    MediaOperation.extractSubtitle,
+    'Extract subtitles without OCR. Preserve SRT, ASS, WebVTT and PGS; convert mov_text to UTF-8 SRT. DVD exports a ZIP containing the lossless .sub/.idx pair; ASS fonts and DVB use Matroska subtitle bundles.',
+  );
+  static const imagePreviewWebp = MediaPreset._(
+    'image.preview.webp',
+    1,
+    MediaOperation.snapshot,
+    'Decode one frame, tone-map HDR to SDR, fit within 1280x720 and save WebP.',
+  );
+  static const audioFingerprint = MediaPreset._(
+    'audio.fingerprint',
+    1,
+    MediaOperation.extractAudio,
+    'Generate raw Chromaprint fingerprints from up to ten minutes of audio.',
+  );
+  static const animatedPreview = MediaPreset._(
+    'image.animated-preview',
+    1,
+    MediaOperation.snapshot,
+    'Three short excerpts as a six-second WebP preview, 2 fps, at most 320x180 and 2 MiB.',
+  );
+  static const dvCompatible = MediaPreset._(
+    'video.remux.dv-compatible',
+    1,
+    MediaOperation.transcode,
+    'Copy the HDR10 base layer of Dolby Vision Profile 7 to MP4. Drops enhancement-layer and Dolby Vision metadata; FEL detail is lost.',
+  );
 
   static const all = [
     mobile720p,
@@ -48,6 +78,11 @@ class MediaPreset {
     audioOriginal,
     speechWav,
     imagePreview,
+    subtitleExtract,
+    imagePreviewWebp,
+    audioFingerprint,
+    animatedPreview,
+    dvCompatible,
   ];
 
   static MediaPreset? byId(String id) =>
@@ -56,7 +91,14 @@ class MediaPreset {
 
 /// A validated plan; input/output are bound later by the processor.
 class MediaPlan {
-  const MediaPlan(this.preset, this.extension, this.values, {this.expects});
+  const MediaPlan(
+    this.preset,
+    this.extension,
+    this.values, {
+    this.expects,
+    this.warnings = const [],
+  });
+  final List<String> warnings;
   final MediaPreset preset;
 
   /// Output file extension without dot (e.g. `mp4`, `jpg`).
@@ -163,6 +205,28 @@ abstract final class MediaPlanner {
         }
       case 'image.preview':
         if (!c.encoders.contains('mjpeg')) return 'encoder_unavailable:mjpeg';
+      case 'subtitle.extract':
+        if (!c.muxers.contains('srt')) return 'muxer_unavailable:srt';
+      case 'image.preview.webp':
+        if (!c.encoders.contains('libwebp')) {
+          return 'encoder_unavailable:libwebp';
+        }
+      case 'audio.fingerprint':
+        if (!c.muxers.contains('chromaprint')) {
+          return 'muxer_unavailable:chromaprint';
+        }
+        if (!c.encoders.contains('pcm_s16le')) {
+          return 'encoder_unavailable:pcm_s16le';
+        }
+      case 'image.animated-preview':
+        if (!c.encoders.contains('libwebp_anim')) {
+          return 'encoder_unavailable:libwebp_anim';
+        }
+      case 'video.remux.dv-compatible':
+        if (!c.muxers.contains('mp4')) return 'muxer_unavailable:mp4';
+        if (!c.bitstreamFilters.contains('dovi_split')) {
+          return 'bitstream_filter_unavailable:dovi_split';
+        }
     }
     return null;
   }
@@ -203,7 +267,12 @@ abstract final class MediaPlanner {
       'video.remux.mp4' => _remux(preset, probe, request, range),
       'audio.extract.original' => _audioCopy(preset, probe, request, range),
       'audio.speech.wav' => _speech(preset, probe, request, range),
-      'image.preview' => _snapshot(preset, probe, request),
+      'image.preview' ||
+      'image.preview.webp' => _snapshot(preset, probe, caps, request),
+      'audio.fingerprint' => _fingerprint(preset, probe, request, range),
+      'image.animated-preview' => _animated(preset, probe, caps),
+      'video.remux.dv-compatible' => _dvRemux(preset, probe, request, range),
+      'subtitle.extract' => _subtitle(preset, probe, caps, request, range),
       _ => throw const MediaException(MediaErrorCode.invalidArgument),
     };
   }
@@ -253,9 +322,7 @@ abstract final class MediaPlanner {
         'no_decodable_video',
       );
     }
-    if (video.isHdr) {
-      // No tone mapping chain is implemented; an SDR file from HDR input
-      // would look wrong.
+    if (video.dvProfile == 5 || (video.isHdr && !caps.hdrToneMapping)) {
       throw const MediaException(
         MediaErrorCode.presetIncompatible,
         'hdr_not_supported',
@@ -442,9 +509,148 @@ abstract final class MediaPlanner {
     );
   }
 
+  static MediaPlan _subtitle(
+    MediaPreset preset,
+    MediaProbe probe,
+    MediaCapabilities caps,
+    PlanRequest request,
+    Map<String, Object> range,
+  ) {
+    final subtitle = request.subtitleStream == null
+        ? probe.subtitles.where((s) => s.isDefault).firstOrNull ??
+              probe.subtitles.firstOrNull
+        : probe.stream(request.subtitleStream!);
+    if (subtitle == null || !subtitle.isSubtitle) {
+      throw const MediaException(
+        MediaErrorCode.presetIncompatible,
+        'subtitle_track_not_found',
+      );
+    }
+    final preserveFonts =
+        (subtitle.codec == 'ass' || subtitle.codec == 'ssa') &&
+        probe.streams.any((s) => s.type == 'attachment');
+    final (format, extension) = switch (subtitle.codec) {
+      'subrip' => ('srt', 'srt'),
+      'ass' || 'ssa' => preserveFonts ? ('matroska', 'mks') : ('ass', 'ass'),
+      'webvtt' => ('webvtt', 'vtt'),
+      'mov_text' => ('srt', 'srt'),
+      'hdmv_pgs_subtitle' => ('sup', 'sup'),
+      'dvd_subtitle' => ('vob', 'zip'),
+      'dvb_subtitle' => ('matroska', 'mks'),
+      _ => throw MediaException(
+        MediaErrorCode.presetIncompatible,
+        'subtitle_codec_not_supported:${subtitle.codec}',
+      ),
+    };
+    final encode = subtitle.codec == 'mov_text';
+    if (!caps.muxers.contains(format)) {
+      throw MediaException(
+        MediaErrorCode.presetIncompatible,
+        'muxer_unavailable:$format',
+      );
+    }
+    if (encode && !caps.encoders.contains('subrip')) {
+      throw const MediaException(
+        MediaErrorCode.encoderUnavailable,
+        'encoder_unavailable:subrip',
+      );
+    }
+    return MediaPlan(preset, extension, {
+      'operation': encode ? 'transcode' : 'remux',
+      'format': format,
+      'subtitle_stream': subtitle.index,
+      'subtitle_mode': encode ? 'encode' : 'copy',
+      if (encode) 'subtitle_codec': 'subrip',
+      if (preserveFonts) 'subtitle_attachments': 1,
+      if (subtitle.codec == 'dvd_subtitle') 'subtitle_vobsub': 1,
+      ...range,
+    }, expects: subtitle.codec == 'dvd_subtitle' ? null : {'subtitle'});
+  }
+
+  static MediaPlan _dvRemux(
+    MediaPreset preset,
+    MediaProbe probe,
+    PlanRequest request,
+    Map<String, Object> range,
+  ) {
+    final video = probe.primaryVideo ?? probe.video.firstOrNull;
+    if (video?.codec != 'hevc' || video?.dvProfile != 7) {
+      throw const MediaException(
+        MediaErrorCode.presetIncompatible,
+        'dv_profile_7_required',
+      );
+    }
+    final plan = _remux(preset, probe, request, range);
+    return MediaPlan(
+      preset,
+      'mp4',
+      {...plan.values, 'dv_compatible': 1},
+      expects: plan.expects,
+      warnings: const ['dv_enhancement_layer_discarded_hdr10_output'],
+    );
+  }
+
+  static MediaPlan _animated(
+    MediaPreset preset,
+    MediaProbe probe,
+    MediaCapabilities caps,
+  ) {
+    final video = probe.primaryVideo;
+    if (video == null || probe.durationUs <= 0) {
+      throw const MediaException(
+        MediaErrorCode.presetIncompatible,
+        'video_with_duration_required',
+      );
+    }
+    if (video.dvProfile == 5 || (video.isHdr && !caps.hdrToneMapping)) {
+      throw const MediaException(
+        MediaErrorCode.presetIncompatible,
+        'hdr_not_supported',
+      );
+    }
+    return MediaPlan(preset, 'webp', {
+      'operation': 'animated_preview',
+      'video_stream': video.index,
+      'timeout_ms': 120000,
+    });
+  }
+
+  static MediaPlan _fingerprint(
+    MediaPreset preset,
+    MediaProbe probe,
+    PlanRequest request,
+    Map<String, Object> range,
+  ) {
+    final audio = _requireAudio(probe, request);
+    if (!audio.decodable) {
+      throw const MediaException(
+        MediaErrorCode.inputUnsupported,
+        'audio_not_decodable',
+      );
+    }
+    final start = range['start_us'] as int;
+    final requestedEnd = range['end_us'] as int? ?? probe.durationUs;
+    final limit = start + 600000000;
+    final end = requestedEnd > start && requestedEnd < limit
+        ? requestedEnd
+        : limit;
+    return MediaPlan(preset, 'chroma', {
+      'operation': 'transcode',
+      'format': 'chromaprint',
+      'audio_stream': audio.index,
+      'audio_mode': 'encode',
+      'audio_codec': 'pcm_s16le',
+      'sample_rate': 11025,
+      'channels': 1,
+      'start_us': start,
+      'end_us': end,
+    });
+  }
+
   static MediaPlan _snapshot(
     MediaPreset preset,
     MediaProbe probe,
+    MediaCapabilities caps,
     PlanRequest r,
   ) {
     final video = probe.primaryVideo;
@@ -452,6 +658,12 @@ abstract final class MediaPlanner {
       throw const MediaException(
         MediaErrorCode.presetIncompatible,
         'no_decodable_video',
+      );
+    }
+    if (video.dvProfile == 5 || (video.isHdr && !caps.hdrToneMapping)) {
+      throw const MediaException(
+        MediaErrorCode.presetIncompatible,
+        'hdr_not_supported',
       );
     }
     final time = r.time?.inMicroseconds;
@@ -464,11 +676,12 @@ abstract final class MediaPlanner {
         'time_outside_media',
       );
     }
-    return MediaPlan(preset, 'jpg', {
+    final webp = preset.id == 'image.preview.webp';
+    return MediaPlan(preset, webp ? 'webp' : 'jpg', {
       'operation': 'snapshot',
       'video_stream': video.index,
       'time_us': time,
-      'image_codec': 'mjpeg',
+      'image_codec': webp ? 'libwebp' : 'mjpeg',
       'image_quality': 3,
       'max_long': 1280,
       'max_short': 720,

@@ -1,0 +1,62 @@
+[
+  {
+    "sample": "test_video",
+    "codec": "mjpeg",
+    "bytes": 925,
+    "seconds": 0.0654,
+    "ssim": 0.994757
+  },
+  {
+    "sample": "test_video",
+    "codec": "libwebp",
+    "bytes": 338,
+    "seconds": 0.0282,
+    "ssim": 0.988023
+  },
+  {
+    "sample": "test_video",
+    "codec": "png",
+    "bytes": 6431,
+    "seconds": 0.0617
+  },
+  {
+    "sample": "hdr10",
+    "codec": "mjpeg",
+    "bytes": 11000,
+    "seconds": 0.0491,
+    "ssim": 0.992531
+  },
+  {
+    "sample": "hdr10",
+    "codec": "libwebp",
+    "bytes": 3918,
+    "seconds": 0.0295,
+    "ssim": 0.974966
+  },
+  {
+    "sample": "hdr10",
+    "codec": "png",
+    "bytes": 55113,
+    "seconds": 0.0246
+  },
+  {
+    "sample": "hlg",
+    "codec": "mjpeg",
+    "bytes": 11738,
+    "seconds": 0.0516,
+    "ssim": 0.991999
+  },
+  {
+    "sample": "hlg",
+    "codec": "libwebp",
+    "bytes": 4170,
+    "seconds": 0.0282,
+    "ssim": 0.975859
+  },
+  {
+    "sample": "hlg",
+    "codec": "png",
+    "bytes": 55670,
+    "seconds": 0.0304
+  }
+]

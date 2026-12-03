@@ -1,0 +1,22 @@
+{
+  "machine": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "requested_bitrate": 300000,
+  "seconds": 4,
+  "host_ffmpeg": "ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "results": [
+    {
+      "encoder": "libaom-av1",
+      "elapsed_seconds": 8.519,
+      "bytes": 97440,
+      "vmaf": 98.284239,
+      "preset": "bridge default, 4 threads"
+    },
+    {
+      "encoder": "libsvtav1",
+      "elapsed_seconds": 0.058,
+      "bytes": 58384,
+      "vmaf": 94.813694,
+      "preset": "6, lp=4"
+    }
+  ]
+}

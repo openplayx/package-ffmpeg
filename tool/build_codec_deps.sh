@@ -106,7 +106,11 @@ while read -r name checksum url; do
   build_dir="$work/build/$target/$name"
   # Checkpoint each dependency separately. A recipe fix for one codec need
   # not recompile every other codec after a partial build failure.
-  recipe="$(awk -v package="$name" '$0 ~ "^      " package "\\)" {copy=1} copy {print; if ($0 ~ /;;$/) exit}' "$0")"
+  recipe="$(awk -v package="$name" '
+    $0 ~ "^      " package "\\)" {copy=1; print; next}
+    copy && ($0 ~ /^      [[:alnum:]_]+\)/ || $0 ~ /^    esac$/) {exit}
+    copy {print}
+  ' "$0")"
   key="$(printf '%s\n' "$target" "$checksum" "$common_recipe" "$recipe" | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -d ' ' -f 1)"
   if [ -f "$prefix/lib/lib$name.a" ] && [ -f "$build_dir/SUCCESS" ] && [ "$(cat "$build_dir/SUCCESS")" = "$key" ]; then continue; fi
   mkdir -p "$source_dir" "$build_dir"
@@ -121,6 +125,17 @@ while read -r name checksum url; do
   (
     set -e
     case "$name" in
+      mikmod)
+        # UNI playback uses only the portable software mixer, never a host
+        # audio driver. Remove documentation targets (makeinfo is optional).
+        sed '/ADD_SUBDIRECTORY ("docs")/d' "$source_dir/libmikmod/CMakeLists.txt" > "$build_dir/CMakeLists.txt.patched"
+        mv "$build_dir/CMakeLists.txt.patched" "$source_dir/libmikmod/CMakeLists.txt"
+        build_cmake /libmikmod -DENABLE_SHARED=OFF -DENABLE_STATIC=ON \
+          -DENABLE_COREAUDIO=OFF -DENABLE_WINMM=OFF -DENABLE_DSOUND=OFF \
+          -DENABLE_WASAPI=OFF -DENABLE_XAUDIO2=OFF -DENABLE_ALSA=OFF -DENABLE_OSS=OFF \
+          -DENABLE_PULSE=OFF -DENABLE_OPENAL=OFF -DENABLE_SDL=OFF -DENABLE_ESD=OFF \
+          -DENABLE_NAS=OFF -DENABLE_SNDIO=OFF -DENABLE_DL=OFF
+        ;;
       aom)
         # libaom 3.x moved aomenc/aomdec behind ENABLE_APPS; Apple targets
         # cannot install them as app bundles.
@@ -219,6 +234,62 @@ while read -r name checksum url; do
             sed 's/^Libs.private:.*/Libs.private: -lc++_static -lc++abi -lm -ldl/' "$prefix/lib/pkgconfig/libgme.pc" > "$build_dir/libgme.pc"
             cp "$build_dir/libgme.pc" "$prefix/lib/pkgconfig/libgme.pc" ;;
         esac
+        ;;
+      zimg)
+        # The tag archive does not ship configure. Build its portable C++
+        # implementation directly; no host autoconf or architecture-specific
+        # assembly is required on mobile/Windows builders.
+        cat > "$source_dir/CMakeLists.txt" <<'CMAKE'
+cmake_minimum_required(VERSION 3.10)
+project(zimg VERSION 3.0.6 LANGUAGES CXX)
+file(GLOB_RECURSE sources CONFIGURE_DEPENDS src/zimg/*.cpp)
+list(FILTER sources EXCLUDE REGEX "/(arm|x86)/")
+add_library(zimg STATIC ${sources})
+target_include_directories(zimg PRIVATE src/zimg)
+target_compile_features(zimg PRIVATE cxx_std_14)
+install(TARGETS zimg ARCHIVE DESTINATION lib)
+install(FILES src/zimg/api/zimg.h DESTINATION include)
+set(prefix "${CMAKE_INSTALL_PREFIX}")
+set(exec_prefix "${prefix}")
+set(libdir "${prefix}/lib")
+set(includedir "${prefix}/include")
+set(VERSION "${PROJECT_VERSION}")
+set(STL_LIBS "${OPX_ZIMG_STL_LIBS}")
+configure_file(zimg.pc.in zimg.pc @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/zimg.pc" DESTINATION lib/pkgconfig)
+CMAKE
+        case "$target" in
+          android-*) stl_libs='-lc++_static -lc++abi -lm -ldl' ;;
+          macos-*|ios-*|tvos-*) stl_libs=-lc++ ;;
+          *) stl_libs='-lstdc++ -lm' ;;
+        esac
+        build_cmake '' -DOPX_ZIMG_STL_LIBS="$stl_libs" ;;
+      webp)
+        build_cmake '' -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF \
+          -DWEBP_BUILD_DWEBP=OFF -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF \
+          -DWEBP_BUILD_VWEBP=OFF -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF \
+          -DWEBP_BUILD_LIBWEBPMUX=ON -DWEBP_BUILD_EXTRAS=OFF
+        # CMake's cross checks may omit libm from static pkg-config metadata.
+        for pc in libwebp libsharpyuv; do
+          sed 's/^Libs.private:.*/& -lm/' "$prefix/lib/pkgconfig/$pc.pc" > "$build_dir/$pc.pc"
+          cp "$build_dir/$pc.pc" "$prefix/lib/pkgconfig/$pc.pc"
+        done
+        ;;
+      chromaprint)
+        # Bundled BSD KissFFT avoids any circular dependency on FFmpeg.
+        build_cmake '' -DBUILD_TOOLS=OFF -DBUILD_TESTS=OFF -DFFT_LIB=kissfft \
+          -DKISSFFT_SOURCE_DIR="$source_dir/src/3rdparty/kissfft" \
+          -DUSE_INTERNAL_AVRESAMPLE=ON
+        case "$target" in
+          android-*) stl_libs='-lc++_static -lc++abi -lm -ldl' ;;
+          macos-*|ios-*|tvos-*) stl_libs=-lc++ ;;
+          *) stl_libs='-lstdc++ -lm' ;;
+        esac
+        printf '\nLibs.private: %s\n' "$stl_libs" >> "$prefix/lib/pkgconfig/libchromaprint.pc"
+        if [[ "$target" = windows-* ]]; then
+          sed 's/^Cflags:.*/& -DCHROMAPRINT_NODLL/' "$prefix/lib/pkgconfig/libchromaprint.pc" > "$build_dir/libchromaprint.pc"
+          cp "$build_dir/libchromaprint.pc" "$prefix/lib/pkgconfig/libchromaprint.pc"
+        fi
         ;;
       mp3lame)
         cd "$build_dir"

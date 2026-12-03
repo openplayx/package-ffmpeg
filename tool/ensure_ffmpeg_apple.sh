@@ -7,8 +7,22 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 source "$root/tool/native_sdk_guard.sh"
-case "${1:-${PLATFORM_NAME:-macosx}}" in macos|macosx) sdk_platform=macos ;; ios|iphoneos|iphonesimulator) sdk_platform=ios ;; tvos|appletvos|appletvsimulator) sdk_platform=tvos ;; *) exit 2 ;; esac
-opx_sdk_only "$root/$sdk_platform/Frameworks/.fingerprint"
+platform_name="${1:-${PLATFORM_NAME:-macosx}}"
+case "$platform_name" in
+  macos|macosx) platform=macos; targets="macos-arm64 macos-x86_64" ;;
+  ios|iphoneos|iphonesimulator) platform=ios; targets="ios-arm64 ios-sim-arm64 ios-sim-x86_64" ;;
+  tvos|appletvos|appletvsimulator) platform=tvos; targets="tvos-arm64 tvos-sim-arm64" ;;
+  *) echo "unsupported platform $platform_name" >&2; exit 1 ;;
+esac
+# Packaging/tests use the verified SDK without rebuilding native frameworks.
+opx_sdk_only \
+  "$root/$platform/Frameworks/.fingerprint" \
+  "$root/$platform/Frameworks/Avcodec.xcframework" \
+  "$root/$platform/Frameworks/Avformat.xcframework" \
+  "$root/$platform/Frameworks/Avutil.xcframework" \
+  "$root/$platform/Frameworks/Avfilter.xcframework" \
+  "$root/$platform/Frameworks/Swscale.xcframework" \
+  "$root/$platform/Frameworks/Swresample.xcframework"
 # One run at a time: the xcframeworks are rebuilt in place.
 # Parallel callers (test processes running pod install or Gradle side by
 # side) wait here; the next one then finds the build up to date. A lock left
@@ -22,13 +36,6 @@ until mkdir "$lock" 2>/dev/null; do
 done
 echo $$ > "$lock/pid"
 trap 'rm -rf "$lock"' EXIT
-platform_name="${1:-${PLATFORM_NAME:-macosx}}"
-case "$platform_name" in
-  macos|macosx) platform=macos; targets="macos-arm64 macos-x86_64" ;;
-  ios|iphoneos|iphonesimulator) platform=ios; targets="ios-arm64 ios-sim-arm64 ios-sim-x86_64" ;;
-  tvos|appletvos|appletvsimulator) platform=tvos; targets="tvos-arm64 tvos-sim-arm64" ;;
-  *) echo "unsupported platform $platform_name" >&2; exit 1 ;;
-esac
 # Every slice of the platform: the xcframeworks exist before CocoaPods knows
 # whether the app builds for a device or a simulator. CI release builds can
 # limit them (e.g. OPX_FFMPEG_APPLE_TARGETS="ios-arm64" for a device archive).

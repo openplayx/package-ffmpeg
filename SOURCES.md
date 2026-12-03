@@ -39,7 +39,11 @@ automatically discovering encoder libraries installed on the host.
 
 | Project / upstream | Pinned version or commit | Purpose | Upstream license materials |
 |---|---|---|---|
-| [libaom](https://aomedia.googlesource.com/aom/) | 3.15.3 | AV1 encoding and decoding | BSD-style; `LICENSE`, `PATENTS` |
+| [libaom](https://aomedia.googlesource.com/aom/) | 3.15.3 | AV1 encoding | BSD-style; `LICENSE`, `PATENTS` |
+| [dav1d](https://code.videolan.org/videolan/dav1d) | 1.5.5 | AV1 decoding | BSD-2-Clause; upstream notices |
+| [zimg](https://github.com/sekrit-twc/zimg) | 3.0.6 | HDR colorspace and transfer conversion through zscale | WTFPL; `COPYING` |
+| [libwebp](https://chromium.googlesource.com/webm/libwebp) | 1.6.0 | Static/animated WebP output (including bundled sharpyuv) | BSD-style; `COPYING`, `PATENTS` |
+| [Chromaprint](https://github.com/acoustid/chromaprint) | 1.6.2 | Local audio fingerprints; bundled KissFFT, without linking back to FFmpeg | Own code MIT; bundled resampler LGPL-2.1; KissFFT BSD; see `LICENSE.md` |
 | [Opus](https://opus-codec.org/) | 1.6.1 | Opus codec support | BSD-style; `COPYING` |
 | [libvpx](https://github.com/webmproject/libvpx) | 1.17.0 | VP8/VP9 encoding | BSD-style; `LICENSE`, `PATENTS` |
 | [LAME](https://lame.sourceforge.io/) | 4.0 | MP3 encoding | LGPL; `COPYING`, `LICENSE` |

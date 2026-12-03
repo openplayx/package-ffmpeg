@@ -1,4 +1,5 @@
 # name sha256 source URL (pinned inputs; no system codec discovery)
+mikmod 265ef2e5f235f357f10a98d99ac92e5e607d0716eb6c956fc78ce95cfa347ad9 https://codeload.github.com/sezero/mikmod/tar.gz/74d86be303315242a2b580d58b2b72ec6346d588
 aom 12c01dc731ed7b5a999e28120b45bf58a002ba3435a4ba2cfbc1e084a27c9c04 https://storage.googleapis.com/aom-releases/libaom-3.15.3.tar.gz
 opus 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1 https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
 vpx 1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a https://codeload.github.com/webmproject/libvpx/tar.gz/refs/tags/v1.17.0
@@ -9,3 +10,6 @@ x265 0a3d41f6b4e2fe5a49d783d6631bd1a49c44cdf999074a3ff09e2cb71ac8ed33 https://bi
 dav1d ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e https://downloads.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz
 openmpt 976d259288c40cd285771f77d09eff3d02514511d5677ecfcfb53be5013317e2 https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.8.10+release.autotools.tar.gz
 gme a133f19278222136ba0d8c27b64a07987ba05fec9d2e6d293ccd8cabdd97ddbb https://github.com/libgme/game-music-emu/releases/download/0.6.5/libgme-0.6.5-src.tar.gz
+zimg be89390f13a5c9b2388ce0f44a5e89364a20c1c57ce46d382b1fcc3967057577 https://codeload.github.com/sekrit-twc/zimg/tar.gz/refs/tags/release-3.0.6
+webp e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564 https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz
+chromaprint d54ada62c16b2db396d3251ec54fc7a58909c163131a1cfcf7fa6407dbc14360 https://github.com/acoustid/chromaprint/releases/download/v1.6.2/chromaprint-1.6.2.tar.gz

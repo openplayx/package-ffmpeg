@@ -63,7 +63,9 @@ class MediaStreamInfo {
       channels = j['channels'] as int? ?? 0,
       language = j['language'] as String? ?? '',
       title = j['title'] as String? ?? '',
-      isDefault = j['default'] as bool? ?? false;
+      isDefault = j['default'] as bool? ?? false,
+      isForced = j['forced'] as bool? ?? false,
+      dvProfile = j['dv_profile'] as int? ?? 0;
 
   final int index;
   final String type;
@@ -80,6 +82,8 @@ class MediaStreamInfo {
   final String language;
   final String title;
   final bool isDefault;
+  final bool isForced;
+  final int dvProfile;
 
   bool get isVideo => type == 'video' && !attachedPicture;
   bool get isAudio => type == 'audio';
@@ -134,13 +138,19 @@ class MediaCapabilities {
       ffmpegVersion = j['ffmpeg'] as String? ?? '',
       encoders = {...(j['encoders'] as List? ?? const []).cast<String>()},
       muxers = {...(j['muxers'] as List? ?? const []).cast<String>()},
-      decoders = {...(j['decoders'] as List? ?? const []).cast<String>()};
+      decoders = {...(j['decoders'] as List? ?? const []).cast<String>()},
+      filters = {...(j['filters'] as List? ?? const []).cast<String>()},
+      bitstreamFilters = {
+        ...(j['bitstream_filters'] as List? ?? const []).cast<String>(),
+      };
   const MediaCapabilities.unavailable()
     : available = false,
       ffmpegVersion = '',
       encoders = const {},
       muxers = const {},
-      decoders = const {};
+      decoders = const {},
+      filters = const {},
+      bitstreamFilters = const {};
 
   final bool available;
   final String ffmpegVersion;
@@ -149,6 +159,11 @@ class MediaCapabilities {
   final Set<String> encoders;
   final Set<String> muxers;
   final Set<String> decoders;
+  final Set<String> filters;
+  final Set<String> bitstreamFilters;
+
+  bool get hdrToneMapping =>
+      filters.containsAll({'zscale', 'tonemap', 'format'});
 
   static const hardwareH264 = ['h264_videotoolbox', 'h264_mediacodec'];
   String? get hardwareVideoEncoder =>

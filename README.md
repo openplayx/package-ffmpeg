@@ -35,6 +35,42 @@ final result = await job.done;                 // validated output, or a MediaEr
 - **Presets** (`lib/src/presets.dart`): `video.mobile.720p`, `video.remux.mp4`, `audio.extract.original`, `audio.speech.wav`, `image.preview`. These are host-defined plans; no free FFmpeg options are accepted. Incompatible inputs fail with a short reason (`hdr_not_supported`, `audio_not_mp4_compatible:pcm_s16le`, …). They are never re-encoded or dropped silently.
 - **Hardware:** H.264 uses `h264_videotoolbox` (Apple) or `h264_mediacodec` (Android) when it actually opens on the device. Software encoding prefers `libx264`, with MPEG-4 Part 2 retained as a fallback for older builds.
 
+### Extended processing presets
+
+`subtitle.extract` preserves SRT/ASS/WebVTT and exports PGS as SUP. mov_text
+is decoded to UTF-8 SRT. DVD bitmap subtitles are copied into a ZIP containing
+the matching `subtitles.sub` and `subtitles.idx` (palette, timestamps and pack
+offsets); extract both together. ASS with font attachments and DVB subtitles
+use a Matroska subtitle bundle, preserving the original attachment bytes.
+The probe exposes language, title, default and forced dispositions.
+
+PQ/HLG screenshots and `video.mobile.720p` use a fixed
+zscale → linear float RGB → Hable tonemap → BT.709 graph. DV Profile 5 remains
+incompatible. `capabilities().hdrToneMapping` reflects the installed filters.
+
+`video.remux.dv-compatible` accepts HEVC DV Profile 7 only and copies its HDR10
+base layer into an hvc1 MP4 using dovi_split. The enhancement layer and DV RPU
+are discarded; the plan reports a warning because FEL information is lost.
+This output is HDR10, without a claim of conversion to compliant DV 8.1.
+
+`image.preview.webp` writes a static WebP. `image.animated-preview` samples three
+two-second excerpts near 20/50/80% of the source, at 2 fps, fitting a 320-pixel
+long edge and 180-pixel short edge. It honors quarter-turn rotation, tone-maps
+HDR, is cancellable and refuses output above 2 MiB. `time` is ignored for this
+fixed sampling preset; the source must have a known positive duration.
+
+`audio.fingerprint` decodes only the selected audio, limits each request to ten
+minutes and emits raw Chromaprint TEST2 little-endian words. The Dart matcher
+uses the exact 1365/11025-second hop, rejects low-entropy/silent matches and
+returns approximate intervals and similarity scores, not calibrated probabilities.
+The app compares explicit season batches locally, caches versioned fingerprints,
+retains manual corrections and displays a user-operated skip button.
+
+Cross-platform release and physical-device acceptance are recorded in
+`docs/ffmpeg-extensions-verification.md`. Preset availability is based on actual
+build capabilities; existing SDK locks must be regenerated before app packaging
+can ship new native features.
+
 ## Building FFmpeg
 
 `bash tool/build_ffmpeg.sh <target>` builds the pinned FFmpeg **9.1** (sha256 checked) as **GPL** shared libraries into `third_party/ffmpeg/<target>` (git-ignored). It is the app's **one FFmpeg**: the processing bridge here and playback through libmpv ([package-media](https://github.com/openplayx/package-media)) link the same libraries, so the build enables every demuxer, decoder, parser, bitstream filter, protocol and filter, plus the encoders and muxers of the processing presets. It first cross-builds the external dependencies for the same target with `tool/build_codec_deps.sh`. Install CMake, pkg-config and the platform compiler/SDK before building. Downloaded source archives and their SHA-256 checksums are pinned in `tool/codec-deps.tsv`; host-installed codec libraries are not used.
