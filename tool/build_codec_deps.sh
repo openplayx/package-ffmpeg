@@ -135,6 +135,9 @@ while read -r name checksum url; do
           -DENABLE_WASAPI=OFF -DENABLE_XAUDIO2=OFF -DENABLE_ALSA=OFF -DENABLE_OSS=OFF \
           -DENABLE_PULSE=OFF -DENABLE_OPENAL=OFF -DENABLE_SDL=OFF -DENABLE_ESD=OFF \
           -DENABLE_NAS=OFF -DENABLE_SNDIO=OFF -DENABLE_PIPE=OFF -DENABLE_DL=OFF
+        # Windows headers default to __declspec(dllimport) unless MIKMOD_STATIC is defined.
+        sed 's/^Cflags:.*/& -DMIKMOD_STATIC/' "$prefix/lib/pkgconfig/libmikmod.pc" > "$build_dir/libmikmod.pc"
+        cp "$build_dir/libmikmod.pc" "$prefix/lib/pkgconfig/libmikmod.pc"
         ;;
       aom)
         # libaom 3.x moved aomenc/aomdec behind ENABLE_APPS; Apple targets
@@ -265,6 +268,10 @@ CMAKE
         esac
         build_cmake '' -DOPX_ZIMG_STL_LIBS="$stl_libs" ;;
       webp)
+        # Android NDK r28 removed sources/android/cpufeatures/cpu-features.c.
+        sed 's|^if(ANDROID)$|if(ANDROID AND EXISTS "${ANDROID_NDK}/sources/android/cpufeatures/cpu-features.c")|' \
+          "$source_dir/CMakeLists.txt" > "$build_dir/CMakeLists.txt.patched"
+        mv "$build_dir/CMakeLists.txt.patched" "$source_dir/CMakeLists.txt"
         build_cmake '' -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF \
           -DWEBP_BUILD_DWEBP=OFF -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF \
           -DWEBP_BUILD_VWEBP=OFF -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF \
