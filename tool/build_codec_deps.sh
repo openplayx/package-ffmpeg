@@ -323,5 +323,14 @@ if [[ "$target" = android-* ]]; then
     mv "$pc.patched" "$pc"
   done
 fi
+if [[ "$target" = windows-* ]]; then
+  # build_ffmpeg.sh links libstdc++ statically (-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic).
+  # Bare -lstdc++ in dependency .pc files pulls in libstdc++.dll.a and causes
+  # duplicate C++ symbol definitions at link time.
+  for pc in "$prefix"/lib/pkgconfig/*.pc; do
+    sed 's/ -lstdc++//g' "$pc" > "$pc.patched"
+    mv "$pc.patched" "$pc"
+  done
+fi
 printf '%s\n' "$fingerprint" > "$prefix/BUILD_FINGERPRINT"
 # OPX_NATIVE_BUILD_HELPER: invoked by build_ffmpeg.sh, not a standalone artifact.
