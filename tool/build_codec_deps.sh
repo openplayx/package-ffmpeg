@@ -185,7 +185,8 @@ while read -r name checksum url; do
           --enable-pic --disable-shared --enable-static --disable-examples \
           --disable-tools --disable-docs --disable-unit-tests --enable-vp9-highbitdepth
         "$make_cmd" -j"$jobs"
-        "$make_cmd" install ;;
+        "$make_cmd" install
+        "$ranlib" "$prefix/lib/libvpx.a" ;;
       x264)
         cd "$source_dir"
         args=(--prefix="$prefix" --enable-static --enable-pic --disable-cli --disable-opencl --disable-asm)
