@@ -74,8 +74,19 @@ case "$target" in
     case "$target/$(uname -m)" in linux-arm64/aarch64|linux-arm64/arm64|linux-x86_64/x86_64) ;; *) echo "Use a native $target builder" >&2; exit 1 ;; esac
     ;;
   windows-x86_64)
-    cc=gcc; cxx=g++; host=x86_64-w64-mingw32
-    cmake_args+=(-G 'MSYS Makefiles' -DCMAKE_SYSTEM_NAME=Windows)
+    host=x86_64-w64-mingw32
+    if [ "$(uname -s)" = Linux ]; then
+      cc=x86_64-w64-mingw32-gcc; cxx=x86_64-w64-mingw32-g++
+      ar=x86_64-w64-mingw32-ar; ranlib=x86_64-w64-mingw32-ranlib; strip_tool=x86_64-w64-mingw32-strip
+      meson_system=windows; meson_family=x86_64; meson_cpu=x86_64
+      x264_extra=(--cross-prefix=x86_64-w64-mingw32-)
+      cmake_args+=(-G 'Unix Makefiles' -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86_64
+        -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx"
+        -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres)
+    else
+      cc=gcc; cxx=g++
+      cmake_args+=(-G 'MSYS Makefiles' -DCMAKE_SYSTEM_NAME=Windows)
+    fi
     ;;
   *) echo "unsupported target $target" >&2; exit 1 ;;
 esac
@@ -179,6 +190,7 @@ while read -r name checksum url; do
         cd "$source_dir"
         args=(--prefix="$prefix" --enable-static --enable-pic --disable-cli --disable-opencl --disable-asm)
         [ -z "$host" ] || args+=(--host="$host")
+        [ "${#x264_extra[@]}" -eq 0 ] || args+=("${x264_extra[@]}")
         ./configure "${args[@]}"
         "$make_cmd" -j"$jobs"
         "$make_cmd" install ;;
@@ -192,6 +204,7 @@ while read -r name checksum url; do
           {
             echo "[binaries]"
             echo "c = '$cc'"; echo "ar = '$ar'"; echo "strip = '$strip_tool'"; echo "pkg-config = 'pkg-config'"
+            if command -v nasm >/dev/null; then echo "nasm = '$(command -v nasm)'"; fi
             echo "[built-in options]"
             echo "c_args = $(quote "$cflags")"; echo "c_link_args = $(quote "$cflags $ldflags")"
             echo "[host_machine]"

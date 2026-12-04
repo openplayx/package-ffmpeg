@@ -181,9 +181,15 @@ case "$target" in
       [ "${zsum%% *}" = "$ZLIB_SHA256" ] || { echo "zlib tarball checksum mismatch" >&2; exit 1; }
       rm -rf "$work/build/zlib-src" && mkdir -p "$work/build/zlib-src"
       tar -xzf "$zlib_tar" -C "$work/build/zlib-src" --strip-components=1
-      (cd "$work/build/zlib-src" && mingw32-make -f win32/Makefile.gcc libz.a >/dev/null &&
-        mkdir -p "$zlib_prefix/lib" "$zlib_prefix/include" &&
-        cp libz.a "$zlib_prefix/lib/" && cp zlib.h zconf.h "$zlib_prefix/include/")
+      if [ "$(uname -s)" = Linux ]; then
+        (cd "$work/build/zlib-src" && make -f win32/Makefile.gcc PREFIX=x86_64-w64-mingw32- libz.a >/dev/null &&
+          mkdir -p "$zlib_prefix/lib" "$zlib_prefix/include" &&
+          cp libz.a "$zlib_prefix/lib/" && cp zlib.h zconf.h "$zlib_prefix/include/")
+      else
+        (cd "$work/build/zlib-src" && mingw32-make -f win32/Makefile.gcc libz.a >/dev/null &&
+          mkdir -p "$zlib_prefix/lib" "$zlib_prefix/include" &&
+          cp libz.a "$zlib_prefix/lib/" && cp zlib.h zconf.h "$zlib_prefix/include/")
+      fi
     fi
     # Shared instead of static (see header). libgcc, libstdc++ and winpthread
     # are linked in statically, by name: a global -static would also make the
@@ -193,16 +199,26 @@ case "$target" in
     # dependencies still ask for -lpthread (x265's pkg-config, libstdc++),
     # which MinGW resolves to winpthread's DLL import library. A static copy
     # named libpthread.a in the first -L directory is found before it.
-    cp "$(gcc -print-file-name=libwinpthread.a)" "$zlib_prefix/lib/libpthread.a"
+    mingw_cc=gcc
+    [ "$(uname -s)" = Linux ] && mingw_cc=x86_64-w64-mingw32-gcc
+    cp "$("$mingw_cc" -print-file-name=libwinpthread.a)" "$zlib_prefix/lib/libpthread.a"
     common=("${common[@]/--enable-static/--disable-static}")
     common=("${common[@]/--disable-shared/--enable-shared}")
     # The native compiler needs C:/... paths; Git Bash tools keep /c/... paths.
     zlib_native="$zlib_prefix"
     command -v cygpath >/dev/null 2>&1 && zlib_native="$(cygpath -m "$zlib_prefix")"
-    extra+=(--target-os=mingw32 --arch=x86_64 --cc=gcc --disable-pthreads --enable-w32threads
-      --extra-cflags="-I$zlib_native/include -I$deps/include"
-      --extra-ldflags="-L$zlib_native/lib -L$deps/lib -static-libgcc"
-      --extra-libs="-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic -lpthread")
+    if [ "$(uname -s)" = Linux ]; then
+      extra+=(--enable-cross-compile --cross-prefix=x86_64-w64-mingw32- --pkg-config=pkg-config
+        --target-os=mingw32 --arch=x86_64 --disable-pthreads --enable-w32threads
+        --extra-cflags="-I$zlib_native/include -I$deps/include"
+        --extra-ldflags="-L$zlib_native/lib -L$deps/lib -static-libgcc"
+        --extra-libs="-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic -lpthread")
+    else
+      extra+=(--target-os=mingw32 --arch=x86_64 --cc=gcc --disable-pthreads --enable-w32threads
+        --extra-cflags="-I$zlib_native/include -I$deps/include"
+        --extra-ldflags="-L$zlib_native/lib -L$deps/lib -static-libgcc"
+        --extra-libs="-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic -lpthread")
+    fi
     command -v nasm >/dev/null || extra+=(--disable-x86asm)
     # Preferred: MSYS2 bash + make (FFmpeg's documented Windows setup). Without a
     # Unix make, mingw32-make is native and needs C:/... paths in the generated
