@@ -12,3 +12,6 @@ android/.gradle/
 macos/Frameworks/
 ios/Frameworks/
 tvos/Frameworks/
+# Python interpreter caches
+__pycache__/
+*.pyc
