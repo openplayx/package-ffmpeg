@@ -56,15 +56,37 @@ deps="$root/third_party/deps/$target"
 export PKG_CONFIG_LIBDIR="$deps/lib/pkgconfig"
 export PKG_CONFIG_PATH="$PKG_CONFIG_LIBDIR"
 
-if [ ! -f "$tarball" ]; then
-  curl -fL --retry 3 -o "$tarball.part" "$FFMPEG_URL"
-  mv "$tarball.part" "$tarball"
-fi
-actual="$(shasum -a 256 "$tarball" 2>/dev/null || sha256sum "$tarball")"
-if [ "${actual%% *}" != "$FFMPEG_SHA256" ]; then
-  echo "FFmpeg tarball checksum mismatch" >&2
-  exit 1
-fi
+opx_fetch_sha256() {
+  local filename="$1" expected="$2" upstream_url="$3" dest="$4"
+  if [ ! -f "$dest" ]; then
+    local downloaded=0
+    if [ -n "${OPX_SOURCE_MIRROR:-}" ]; then
+      if curl -fsSL --retry 3 -o "$dest.part" "${OPX_SOURCE_MIRROR%/}/sha256/$expected/$filename"; then
+        downloaded=1
+      elif [ "${OPX_SOURCE_MIRROR_ONLY:-0}" = 1 ]; then
+        rm -f "$dest.part"
+        echo "Source mirror miss (OPX_SOURCE_MIRROR_ONLY=1): $filename ($expected)" >&2
+        exit 1
+      fi
+    fi
+    if [ "$downloaded" -eq 0 ]; then
+      if [ "${OPX_SOURCE_MIRROR_ONLY:-0}" = 1 ]; then
+        echo "OPX_SOURCE_MIRROR is required when OPX_SOURCE_MIRROR_ONLY=1" >&2
+        exit 1
+      fi
+      curl -fL --retry 3 -o "$dest.part" "$upstream_url"
+    fi
+    mv "$dest.part" "$dest"
+  fi
+  local actual
+  actual="$(shasum -a 256 "$dest" 2>/dev/null || sha256sum "$dest")"
+  if [ "${actual%% *}" != "$expected" ]; then
+    echo "Checksum mismatch for $filename" >&2
+    exit 1
+  fi
+}
+
+opx_fetch_sha256 "ffmpeg-${FFMPEG_VERSION}.tar.xz" "$FFMPEG_SHA256" "$FFMPEG_URL" "$tarball"
 if [ ! -d "$src" ]; then
   tar -xJf "$tarball" -C "$work/src"
 fi
@@ -175,10 +197,9 @@ case "$target" in
     zlib_tar="$work/src/zlib-$ZLIB_VERSION.tar.gz"
     zlib_prefix="$work/build/zlib-$target"
     if [ ! -f "$zlib_prefix/lib/libz.a" ]; then
-      [ -f "$zlib_tar" ] || curl -fL --retry 3 -o "$zlib_tar" \
-        "https://github.com/madler/zlib/releases/download/v$ZLIB_VERSION/zlib-$ZLIB_VERSION.tar.gz"
-      zsum="$(sha256sum "$zlib_tar" 2>/dev/null || shasum -a 256 "$zlib_tar")"
-      [ "${zsum%% *}" = "$ZLIB_SHA256" ] || { echo "zlib tarball checksum mismatch" >&2; exit 1; }
+      opx_fetch_sha256 "zlib-$ZLIB_VERSION.tar.gz" "$ZLIB_SHA256" \
+        "https://github.com/madler/zlib/releases/download/v$ZLIB_VERSION/zlib-$ZLIB_VERSION.tar.gz" \
+        "$zlib_tar"
       rm -rf "$work/build/zlib-src" && mkdir -p "$work/build/zlib-src"
       tar -xzf "$zlib_tar" -C "$work/build/zlib-src" --strip-components=1
       if [ "$(uname -s)" = Linux ]; then
