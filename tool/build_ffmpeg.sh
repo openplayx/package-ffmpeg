@@ -16,15 +16,14 @@
 set -euo pipefail
 
 FFMPEG_VERSION=9.1
-FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
-FFMPEG_URL="https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
+FFMPEG_GIT_URL="${OPX_FFMPEG_GIT_URL:-https://github.com/openplayx/mirror-ffmpeg.git}"
+FFMPEG_REVISION=b87db0084773884770a5094a0b2532bea6427c0a
 
 target="${1:?usage: build_ffmpeg.sh <target>}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$root/third_party/ffmpeg"
-src="$work/src/ffmpeg-$FFMPEG_VERSION"
+src="$work/src/ffmpeg-git"
 prefix="$work/$target"
-tarball="$work/src/ffmpeg-$FFMPEG_VERSION.tar.xz"
 source "$root/tool/native_sdk_guard.sh"
 opx_sdk_only "$prefix/BUILDINFO" "$prefix/BUILD_FINGERPRINT" "$prefix/lib"
 mkdir -p "$work/src"
@@ -86,19 +85,19 @@ opx_fetch_sha256() {
   fi
 }
 
-opx_fetch_sha256 "ffmpeg-${FFMPEG_VERSION}.tar.xz" "$FFMPEG_SHA256" "$FFMPEG_URL" "$tarball"
-if [ ! -d "$src" ]; then
-  tar -xJf "$tarball" -C "$work/src"
+if [ ! -d "$src/.git" ]; then
+  rm -rf "$src"
+  git init -q "$src"
+  git -C "$src" remote add origin "$FFMPEG_GIT_URL"
+else
+  git -C "$src" remote set-url origin "$FFMPEG_GIT_URL"
 fi
-python3 "$root/tool/patch_extra_formats.py" "$src"
-# The libgme and libopenmpt checks hard-code -lstdc++, which Apple SDKs and
-# the Android NDK do not have. Every target already links its own C++
-# runtime through --extra-libs (x265): drop the hard-coded one. Rewritten
-# only while unpatched: another target's build may be running this file.
-if grep -q 'gme_new_emu -lgme -lstdc++\|openmpt_module_create -lstdc++' "$src/configure"; then
-sed -e '/^enabled libgme /,/}/ s/ -lgme -lstdc++;/ -lgme;/' \
-  -e '/^enabled libopenmpt / { s/ openmpt_module_create -lstdc++ / openmpt_module_create /; s/ \&\& append libopenmpt_extralibs "-lstdc++"//; }' \
-  "$src/configure" > "$src/configure.opx.$$" && chmod +x "$src/configure.opx.$$" && mv "$src/configure.opx.$$" "$src/configure"
+if ! git -C "$src" cat-file -e "$FFMPEG_REVISION^{commit}" 2>/dev/null; then
+  git -C "$src" fetch -q --depth 1 origin "$FFMPEG_REVISION"
+fi
+if [ "$(git -C "$src" rev-parse HEAD 2>/dev/null || true)" != "$FFMPEG_REVISION" ]; then
+  git -C "$src" checkout -q --force --detach "$FFMPEG_REVISION"
+  git -C "$src" clean -fdx -q
 fi
 
 # One FFmpeg for both users in the app: the media processing bridge
@@ -270,7 +269,7 @@ command -v make >/dev/null 2>&1 || make_cmd=mingw32-make
 cp "$deps"/lib/*.a "$prefix/lib/"
 {
   echo "version=$FFMPEG_VERSION"
-  echo "sha256=$FFMPEG_SHA256"
+  echo "revision=$FFMPEG_REVISION"
   echo "target=$target"
   echo "configure=${common[*]} ${extra[*]}"
   echo "codec_dependencies:"
