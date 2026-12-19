@@ -95,6 +95,8 @@ New encoders are reported by `capabilities()` and usable by host-owned `MediaPla
 
 `BUILDINFO` records the configure line. `BUILD_FINGERPRINT` hashes the target, build recipes and pinned dependency manifest; every build entry point checks it so changing codec support rebuilds stale libraries automatically. Set `OPX_FFMPEG_FORCE_REBUILD=1` to force the FFmpeg build; remove `third_party/deps/<target>/BUILD_FINGERPRINT` to force dependency rebuilding.
 
+Windows builds explicitly enable D3D11VA decoding for libmpv and fail configuration if H.264 D3D11VA is unavailable. Regenerate the Windows native SDK and update the app's SDK lock to ship the rebuilt libraries.
+
 | Platform | How it links |
 |---|---|
 | macOS / iOS / tvOS | `tool/ensure_ffmpeg_apple.sh <platform>` (run by the podspec at `pod install`) builds every slice and `tool/make_apple_frameworks.sh` wraps the shared libraries as xcframeworks (`<platform>/Frameworks/Av*.xcframework`, `@rpath` install names) that the podspec vendors. Only `opx_media_*` is exported from the bridge; package-libvlc builds VLCKit against these same frameworks. |

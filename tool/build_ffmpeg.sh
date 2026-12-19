@@ -224,6 +224,9 @@ case "$target" in
     cp "$("$mingw_cc" -print-file-name=libwinpthread.a)" "$zlib_prefix/lib/libpthread.a"
     common=("${common[@]/--enable-static/--disable-static}")
     common=("${common[@]/--disable-shared/--enable-shared}")
+    # --disable-autodetect also disables D3D11VA unless we opt in. The
+    # Windows libmpv player needs it in these shared FFmpeg libraries.
+    extra+=(--enable-d3d11va)
     # The native compiler needs C:/... paths; Git Bash tools keep /c/... paths.
     zlib_native="$zlib_prefix"
     command -v cygpath >/dev/null 2>&1 && zlib_native="$(cygpath -m "$zlib_prefix")"
@@ -257,6 +260,10 @@ rm -rf "$build" "$prefix"
 mkdir -p "$build"
 cd "$build"
 "$src/configure" "${common[@]}" "${extra[@]}" > configure.log
+if [[ "$target" = windows-x86_64 ]] && ! grep -qx '#define CONFIG_H264_D3D11VA2_HWACCEL 1' config_components.h; then
+  echo 'Windows FFmpeg configured without H.264 D3D11VA; check the MinGW-w64 Direct3D 11 headers (ffbuild/config.log).' >&2
+  exit 1
+fi
 if [ -n "${native_src:-}" ]; then
   sed -i "s#$src#$native_src#g" Makefile ffbuild/config.mak
 fi
