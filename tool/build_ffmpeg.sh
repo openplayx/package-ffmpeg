@@ -224,6 +224,10 @@ case "$target" in
     cp "$("$mingw_cc" -print-file-name=libwinpthread.a)" "$zlib_prefix/lib/libpthread.a"
     common=("${common[@]/--enable-static/--disable-static}")
     common=("${common[@]/--disable-shared/--enable-shared}")
+    # Crash reports match a module by the debug ID --build-id records in the PE
+    # file. Build with DWARF; it is split from the shipped DLLs after install.
+    common=("${common[@]/--disable-debug/--enable-debug=2}")
+    extra+=(--disable-stripping)
     # --disable-autodetect also disables D3D11VA unless we opt in. The
     # Windows libmpv player needs it in these shared FFmpeg libraries.
     extra+=(--enable-d3d11va)
@@ -234,12 +238,12 @@ case "$target" in
       extra+=(--enable-cross-compile --cross-prefix=x86_64-w64-mingw32- --pkg-config=pkg-config
         --target-os=mingw32 --arch=x86_64 --disable-pthreads --enable-w32threads
         --extra-cflags="-I$zlib_native/include -I$deps/include"
-        --extra-ldflags="-L$zlib_native/lib -L$deps/lib -static-libgcc"
+        --extra-ldflags="-L$zlib_native/lib -L$deps/lib -static-libgcc -Wl,--build-id"
         --extra-libs="-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic -lpthread")
     else
       extra+=(--target-os=mingw32 --arch=x86_64 --cc=gcc --disable-pthreads --enable-w32threads
         --extra-cflags="-I$zlib_native/include -I$deps/include"
-        --extra-ldflags="-L$zlib_native/lib -L$deps/lib -static-libgcc"
+        --extra-ldflags="-L$zlib_native/lib -L$deps/lib -static-libgcc -Wl,--build-id"
         --extra-libs="-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic -lpthread")
     fi
     command -v nasm >/dev/null || extra+=(--disable-x86asm)
@@ -290,6 +294,16 @@ if [[ "$target" = linux-* ]]; then
     soname="$(cd "$prefix/lib" && ls "lib$lib.so".[0-9]* | awk -F. 'NF==3' | head -1)"
     cp -L "$prefix/lib/$soname" "$prefix/bundle/$soname"
     patchelf --set-rpath '$ORIGIN' "$prefix/bundle/$soname"
+  done
+fi
+if [ "$target" = windows-x86_64 ]; then
+  # Both files keep the debug ID, so the DWARF need not ship with the app.
+  cross=''; [ "$(uname -s)" = Linux ] && cross=x86_64-w64-mingw32-
+  mkdir -p "$prefix/debug"
+  for dll in "$prefix"/bin/*.dll; do
+    "${cross}objcopy" --only-keep-debug "$dll" "$prefix/debug/$(basename "$dll").debug"
+    "${cross}strip" "$dll"
+    "${cross}objdump" -h "$dll" | grep '\.buildid' >/dev/null || { echo "$dll has no debug ID" >&2; exit 1; }
   done
 fi
 if [[ "$target" = android-* ]]; then
