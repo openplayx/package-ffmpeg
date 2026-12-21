@@ -47,8 +47,8 @@ typedef CRITICAL_SECTION opx_mutex;
 #define mutex_lock(m) EnterCriticalSection(m)
 #define mutex_unlock(m) LeaveCriticalSection(m)
 #define mutex_destroy(m) DeleteCriticalSection(m)
-#define unlink_file(p) _unlink(p)
 #include <io.h>
+#include <wchar.h>
 #else
 #include <pthread.h>
 #include <unistd.h>
@@ -58,11 +58,55 @@ typedef pthread_mutex_t opx_mutex;
 #define mutex_lock(m) pthread_mutex_lock(m)
 #define mutex_unlock(m) pthread_mutex_unlock(m)
 #define mutex_destroy(m) pthread_mutex_destroy(m)
-#define unlink_file(p) unlink(p)
 #endif
 
 #define OPX_MAX_TEXT 4096
 #define OPX_MAX_PLAN (64 * 1024)
+
+// ------------------------------------------------------------------- files
+
+// Paths are UTF-8 everywhere. The Windows C runtime reads narrow paths in the
+// ANSI code page, so they must go through the wide-character functions.
+#if defined(_WIN32)
+static wchar_t *wide_path(const char *path) {
+  int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+  if (n <= 0) return NULL;
+  wchar_t *wide = malloc((size_t)n * sizeof *wide);
+  if (wide && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1,
+                                  wide, n) <= 0) {
+    free(wide);
+    return NULL;
+  }
+  return wide;
+}
+#endif
+
+static FILE *create_file(const char *path) {
+#if defined(_WIN32)
+  wchar_t *wide = wide_path(path);
+  if (!wide) {
+    errno = EINVAL;
+    return NULL;
+  }
+  FILE *f = _wfopen(wide, L"wb");
+  int err = errno;
+  free(wide);
+  errno = err;
+  return f;
+#else
+  return fopen(path, "wb");
+#endif
+}
+
+static void unlink_file(const char *path) {
+#if defined(_WIN32)
+  wchar_t *wide = wide_path(path);
+  if (wide) _wunlink(wide);
+  free(wide);
+#else
+  unlink(path);
+#endif
+}
 
 // ------------------------------------------------------------------ strings
 
@@ -149,7 +193,8 @@ static const char *parse_string(const char *p, char *out, size_t cap,
   p++;
   while (*p && *p != '"') {
     unsigned code = (unsigned char)*p++;
-    if (code == '\\') {
+    int escaped = code == '\\';
+    if (escaped) {
       char e = *p++;
       switch (e) {
         case 'n': code = '\n'; break;
@@ -185,7 +230,8 @@ static const char *parse_string(const char *p, char *out, size_t cap,
     }
     char enc[4];
     size_t len;
-    if (code < 0x80) {
+    if (code < 0x80 || !escaped) {
+      // Unescaped input is already UTF-8: copy its bytes through unchanged.
       enc[0] = (char)code;
       len = 1;
     } else if (code < 0x800) {
@@ -701,7 +747,7 @@ static void report(worker *w, int64_t pts_us) {
 static int cancelled(worker *w) { return w->job->cancel; }
 
 static int write_file(const char *path, const uint8_t *data, int size) {
-  FILE *f = fopen(path, "wb");
+  FILE *f = create_file(path);
   if (!f) return AVERROR(errno ? errno : EIO);
   size_t n = fwrite(data, 1, (size_t)size, f);
   int err = ferror(f);
@@ -1577,7 +1623,7 @@ static int open_vobsub_index(worker *w, AVStream *st) {
   char path[OPX_MAX_TEXT];
   if (strlen(w->output) + 5 > sizeof path) return AVERROR(EINVAL);
   snprintf(path, sizeof path, "%s.idx", w->output);
-  w->subtitle_index = fopen(path, "wb");
+  w->subtitle_index = create_file(path);
   if (!w->subtitle_index) return AVERROR(errno);
   fputs("# VobSub index file, v7 (do not modify this line!)\n", w->subtitle_index);
   const char *line = (const char *)p->extradata;

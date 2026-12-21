@@ -100,6 +100,35 @@ void main() {
     expect(probe.primaryVideo!.width, greaterThan(0));
   }, skip: skip);
 
+  for (final name in [
+    'Видео',
+    '测试视频',
+    'clip \u{1F600}',
+    'it’s – ok™',
+    'café',
+    "a #1 100% & [x] (y)!'",
+  ]) {
+    test('snapshot reads and writes non-ASCII paths: $name', () async {
+      final dir = Directory('${tmp.path}/$name')..createSync();
+      final input = File(video).copySync('${dir.path}/$name.mp4').path;
+      final caps = await processor.capabilities();
+      final probe = await processor.probe(input);
+      final plan = MediaPlanner.plan(
+        MediaPreset.imagePreview,
+        probe,
+        caps,
+        const PlanRequest(time: Duration.zero),
+      );
+      final output = '${dir.path}/$name.${plan.extension}';
+      final result = await processor
+          .submit(plan, input: input, output: output)
+          .done;
+      expect(result.succeeded, isTrue, reason: '${result.error}');
+      expect(File(output).lengthSync(), greaterThan(0));
+      expect(dir.listSync(), hasLength(2));
+    }, skip: skip);
+  }
+
   test(
     'expanded build exposes the Build codec and container formats',
     () async {
