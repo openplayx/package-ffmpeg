@@ -17,7 +17,7 @@ set -euo pipefail
 
 FFMPEG_VERSION=9.1
 FFMPEG_GIT_URL="${OPX_FFMPEG_GIT_URL:-https://github.com/openplayx/mirror-ffmpeg.git}"
-FFMPEG_REVISION=b87db0084773884770a5094a0b2532bea6427c0a
+FFMPEG_REVISION=482b953135cb394a4e824930ba814d729145109f
 
 target="${1:?usage: build_ffmpeg.sh <target>}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
