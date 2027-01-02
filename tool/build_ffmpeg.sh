@@ -20,6 +20,11 @@ FFMPEG_GIT_URL="${OPX_FFMPEG_GIT_URL:-https://github.com/openplayx/mirror-ffmpeg
 FFMPEG_REVISION=482b953135cb394a4e824930ba814d729145109f
 
 target="${1:?usage: build_ffmpeg.sh <target>}"
+# opx:android-only-begin (not part of other targets' SDK recipe, see build's sdk.py)
+# Dolby Vision profile 7 and P010 in MediaCodec. It changes only MediaCodec
+# files, so the other targets keep their FFmpeg until the next common revision.
+case "$target" in android-*) FFMPEG_REVISION=2701c3f88120975ff752bd957c8c8a35d87e18a9 ;; esac
+# opx:android-only-end
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$root/third_party/ffmpeg"
 src="$work/src/ffmpeg-git"
